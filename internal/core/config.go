@@ -21,35 +21,67 @@ type ConfigField struct {
 
 // ConfigFields 全局配置项（对齐 Java Web 的 CONFIG_FIELDS + 新增 AI/验证码）。
 var ConfigFields = [][]string{
+	// 智慧树
 	{"plats", "zhs_jobs", "并发数", "int", "zhs"},
 	{"plats", "zhs_speed", "视频倍速", "double", "zhs"},
+	{"ai", "learn_optional", "学习可选任务", "bool", "zhs"},
+	{"ai", "video_threshold", "AI视频阈值", "int", "zhs"},
+	// 智慧职教
 	{"plats", "icve_jobs", "并发数", "int", "icve"},
 	{"plats", "icve_speed", "视频倍速", "double", "icve"},
+	// 学习通
 	{"plats", "chaoxing_jobs", "线程数", "int", "chaoxing"},
 	{"plats", "chaoxing_speed", "视频倍速", "double", "chaoxing"},
+	// 通用（限速/行为）
+	{"stealth", "adaptive", "自适应限速", "bool", "global"},
+	{"stealth", "rest_every", "每N章休息", "int", "global"},
+	{"stealth", "rest_seconds", "休息秒数区间", "str", "global"},
+	{"stealth", "night_off", "夜间暂停", "bool", "global"},
+	{"stealth", "night_from", "夜间起始(时)", "int", "global"},
+	{"stealth", "night_to", "夜间结束(时)", "int", "global"},
+	{"stealth", "max_per_day", "每日上限(0不限)", "int", "global"},
+	{"stealth", "device_tag", "设备标识", "str", "global"},
+	// 作业
+	{"homework", "enable", "启用作业", "bool", "homework"},
 	{"homework", "threshold", "作业阈值", "int", "homework"},
+	{"homework", "max_submit", "最大提交数", "int", "homework"},
+	{"homework", "require_all", "要求全部", "bool", "homework"},
+	// 题库
 	{"question_bank", "enabled", "启用题库", "bool", "bank"},
 	{"question_bank", "token", "题库TOKEN", "str", "bank"},
 	{"question_bank", "url", "题库URL", "str", "bank"},
+	// AI 答题
 	{"ai_answer", "enabled", "启用AI答题", "bool", "bank"},
 	{"ai_answer", "endpoint", "AI接口地址", "str", "bank"},
 	{"ai_answer", "key", "AI密钥", "str", "bank"},
 	{"ai_answer", "model", "AI模型", "str", "bank"},
 	{"ai_answer", "backup_providers", "备用服务商JSON", "str", "bank"},
 	{"ai_answer", "batch", "批量题数(1=逐题)", "int", "bank"},
-	{"ai_answer", "min_interval", "最小间隔(秒)", "int", "bank"},
-	{"ai_answer", "query_delay", "单题延迟(秒)", "int", "bank"},
+	{"ai_answer", "min_interval", "请求最小间隔(秒)", "int", "bank"},
+	{"ai_answer", "image_mode", "题目图片模式", "str", "bank"},
+	{"ai_answer", "query_delay", "单题补问延迟(秒)", "int", "bank"},
+	// 输出
+	{"output", "verbose", "详细日志", "bool", "global"},
+	{"output", "color", "彩色输出", "bool", "global"},
+	// Go 独有：验证码自动通关
 	{"captcha", "enabled", "验证码自动通关", "bool", "bank"},
 	{"captcha", "ocr_url", "OCR服务地址", "str", "bank"},
 }
 
 var lockedKeys = map[string]bool{"chaoxing_speed": true, "icve_speed": true}
 var defaults = map[string]string{
-	"plats.zhs_jobs": "1", "plats.zhs_speed": "4", "plats.icve_jobs": "3", "plats.icve_speed": "1.0",
-	"plats.chaoxing_jobs": "8", "plats.chaoxing_speed": "1.0", "homework.threshold": "1",
+	"plats.zhs_jobs": "1", "plats.zhs_speed": "4", "ai.learn_optional": "true", "ai.video_threshold": "90",
+	"plats.icve_jobs": "3", "plats.icve_speed": "1.0",
+	"plats.chaoxing_jobs": "8", "plats.chaoxing_speed": "1.0",
+	"stealth.adaptive": "true", "stealth.rest_every": "6", "stealth.rest_seconds": "15-30",
+	"stealth.night_off": "false", "stealth.night_from": "0", "stealth.night_to": "6",
+	"stealth.max_per_day": "0", "stealth.device_tag": "zhs",
+	"homework.enable": "false", "homework.threshold": "100", "homework.max_submit": "2", "homework.require_all": "true",
 	"question_bank.enabled": "true", "question_bank.token": "", "question_bank.url": "https://tk.enncy.cn/query",
 	"ai_answer.enabled": "false", "ai_answer.endpoint": "", "ai_answer.key": "", "ai_answer.model": "",
-	"ai_answer.backup_providers": "", "ai_answer.batch": "5", "ai_answer.min_interval": "3", "ai_answer.query_delay": "0",
+	"ai_answer.backup_providers": "", "ai_answer.batch": "5", "ai_answer.min_interval": "3",
+	"ai_answer.image_mode": "", "ai_answer.query_delay": "0",
+	"output.verbose": "false", "output.color": "true",
 	"captcha.enabled": "false", "captcha.ocr_url": "http://127.0.0.1:8899",
 }
 
