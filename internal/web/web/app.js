@@ -8,7 +8,12 @@ const platLabel = k => (PLATS.find(p=>p[0]===k)||[k,k])[1];
 const platOptions = (sel='') => `<option value="" ${sel===''?'selected':''}>全部平台</option>`+PLATS.map(([v,n])=>`<option value="${v}" ${v===sel?'selected':''}>${n}</option>`).join('');
 async function loadAccounts(){ const d=await api('/api/accounts'); ACCOUNTS=d.items||[]; return ACCOUNTS; }
 const accountOptions = (withAll=false) => (withAll?`<option value="">全部账号</option>`:'')+ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===selectedAccount?'selected':''}>${esc(a.name)}</option>`).join('');
-function setAccount(v){ selectedAccount=v; localStorage.setItem('ch-account',v); refresh(); }
+function setAccount(v){
+  selectedAccount=v; localStorage.setItem('ch-account',v);
+  // 同步到所有页面级选择，保证进入课程/作业等页默认跟随全局账号
+  for(const k of ['courses','homework']) window['pageAccount_'+k]=v;
+  refresh();
+}
 const PAGES = [
   ['dashboard','总览','⌂','一切从这里开始，掌握全局'],
   ['platforms','平台登录','◉','所有账号的三平台登录状态与入口'],
@@ -21,20 +26,24 @@ const PAGES = [
   ['logs','日志','≡','运行记录'],
 ];
 
-/** 页面级账号选择：必须先选账号才查找 */
+/** 页面级账号选择：默认跟随全局账号（''=未指定），可在页面内临时覆盖 */
 function accountPicker(page, onchange){
-  const cur = window['pageAccount_'+page] || '';
+  const has=Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page);
+  const cur=has?window['pageAccount_'+page]:(selectedAccount||'');
   return `<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
     <div class="row wrap" style="gap:10px">
       <b>选择账号</b>
-      <select id="ap_${esc(page)}" style="min-width:200px" onchange="window[${js('pageAccount_'+page)}]=this.value;${onchange}()">
-        <option value="">— 请先选择账号 —</option>
+      <select id="ap_${esc(page)}" style="min-width:240px;padding:8px 12px;font-size:15px" onchange="window[${js('pageAccount_'+page)}]=this.value;${onchange}()">
+        <option value="" ${cur===''?'selected':''}>全部账号</option>
         ${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===cur?'selected':''}>${esc(a.name)}</option>`).join('')}
       </select>
-      <span class="small muted">课程与作业按所选账号查找</span>
+      <span class="small muted">默认跟随右上角全局账号；选具体账号只看该账号</span>
     </div></div>`;
 }
-function pageAcc(page){ return window['pageAccount_'+page] || ''; }
+function pageAcc(page){
+  if(Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page)) return window['pageAccount_'+page];
+  return selectedAccount||'';
+}
 /** 状态保留：把每页筛选值存 localStorage，切页面回来恢复 */
 function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, value); }catch(e){} }
 function getFilter(name, def){ try{ const v=localStorage.getItem('ch-filter-'+name); return v===null?def:v; }catch(e){return def} }
@@ -76,17 +85,27 @@ function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar)
 
 /* ---------- 总览 ---------- */
 async function pageDashboard(){
-  $('content').innerHTML=`<div class="grid g2" id="metrics"></div><div class="section" id="dash2"></div>`;
-  const [tq,ac]=await Promise.all([api('/api/tasks'),api('/api/accounts')]);
+  await loadAccounts(); // 先加载账号，否则下拉只剩"全部账号"
+  $('content').innerHTML=`<div class="dash-acc-wrap"><b>当前账号</b>
+      <select id="dashAcc" class="global-acc" onchange="setAccount(this.value)">${accountOptions(true)}</select></div>
+    <div class="grid g4" id="metrics"></div><div class="section" id="dash2"></div>`;
+  const da=$('dashAcc'); if(da) da.value=selectedAccount;
+  const [tq,ac,bank,manual]=await Promise.all([
+    api('/api/tasks'),api('/api/accounts'),
+    api('/api/bank-cache').catch(()=>({count:0})),
+    api('/api/manual-answers').catch(()=>({answers:{}})),
+  ]);
   const accounts=ac.items||[];
-  // 已登录账号数：任一平台 VALID 即算
   const loggedCount=accounts.filter(a=>a.zhs||a.icve||a.chaoxing).length;
+  const manualCount=Object.keys(manual.answers||{}).length;
   $('metrics').innerHTML=[
     ['已登录账号', loggedCount+'/'+accounts.length, '共 '+accounts.length+' 个档案'],
     ['队列任务', tq.stats?.running??0, '运行中 / 共 '+(tq.stats?.total??0)],
+    ['题库缓存', bank.count??0, '已缓存题目答案'],
+    ['手动题库', manualCount, '预置答案条目'],
   ].map(([l,v,f])=>`<div class="card metric"><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
   $('dash2').innerHTML=`<div class="card" id="progCard"></div><div class="card"><h3>快速开始</h3><div class="desc">常用操作一步到位</div>
-    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button></div></div>`;
+    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('settings')">设置</button><button class="btn" onclick="go('manual')">手动题库</button></div></div>`;
   renderProgCard(tq.items||[]);
   if(window._progTimer)clearInterval(window._progTimer);
   window._progTimer=setInterval(()=>{if(current==='dashboard')api('/api/tasks').then(d=>renderProgCard(d.items||[]));},2000);
