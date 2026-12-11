@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"coursehub/internal/core"
+	"coursehub/internal/web/module"
 )
 
 // maxBody 请求体上限（multipart 等不涉及，这里只收 JSON）。
@@ -35,6 +38,14 @@ type Server struct {
 	verifyAt   time.Time
 	verifyLast []map[string]interface{}
 
+	// Java 版对齐模块：代理池 / 计划任务 / 全量日志 / 缓存 / 登录态扫描。
+	webDataDir   string
+	proxyPool    *module.ProxyPool
+	scheduler    *module.Scheduler
+	logStore     *module.LogStore
+	cacheStore   *module.CacheStore
+	loginScanner *module.LoginScanner
+
 	// 平台函数（由 main 注入，避免包循环依赖）
 	CoursesFn    func(platform, account string, deep bool) ([]core.CourseRow, error)
 	HomeworkFn   func(platform, account string) []core.HomeworkItem
@@ -48,9 +59,17 @@ type Server struct {
 }
 
 func NewServer(root string) *Server {
-	return &Server{root: root, profiles: core.NewProfiles(root), queue: core.NewTaskQueue(4),
+	dataDir := filepath.Join(root, "web-data")
+	s := &Server{
+		root: root, profiles: core.NewProfiles(root), queue: core.NewTaskQueue(4),
 		config: core.GlobalConfig(root), manual: core.NewManualBank(root),
-		logs: []map[string]interface{}{}}
+		logs: []map[string]interface{}{}, webDataDir: dataDir,
+	}
+	s.proxyPool = module.NewProxyPool(filepath.Join(dataDir, "proxies.json"))
+	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
+	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
+	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
+	return s
 }
 
 func (s *Server) log(level, msg string) {
@@ -168,8 +187,15 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("logged_in", core.M("zhs", st.Zhs, "icve", st.Icve, "chaoxing", st.Chaoxing),
 				"account", acc)
 		case "/api/accounts":
-			out = core.M("items", s.accountList())
+			accounts := s.accountList()
+			if s.loginScanner != nil {
+				accounts = s.loginScanner.Overlay(accounts)
+			}
+			out = core.M("items", accounts)
 		case "/api/accounts/verify":
+			if s.loginScanner != nil {
+				s.loginScanner.Refresh()
+			}
 			items := s.verifyAccounts()
 			// 指定账号时只回该账号的结果，避免刷新某个账号却把别的账号状态一起改写。
 			if acc := q.Get("account"); acc != "" {
@@ -184,6 +210,24 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("items", items)
 		case "/api/courses":
 			plat, acc, deep := q.Get("platform"), q.Get("account"), q.Get("deep") == "1"
+			slug := s.resolveAccount(acc)
+			if q.Get("cached") == "1" {
+				// 只读缓存，不重新扫描；空 account 聚合所有档案缓存。
+				var rows []map[string]interface{}
+				if acc == "" {
+					rows = s.allAccountsCache("courses_cache.json")
+				} else {
+					rows = s.cacheStore.Read(slug, "courses_cache.json")
+				}
+				outMaps := []map[string]interface{}{}
+				for _, m := range rows {
+					if plat == "" || plat == "all" || core.JStr(m, "platform") == plat {
+						outMaps = append(outMaps, m)
+					}
+				}
+				out = core.M("platform", plat, "count", len(outMaps), "courses", outMaps, "cached", true)
+				break
+			}
 			rows := []core.CourseRow{}
 			plats := []string{"zhs", "icve", "chaoxing"}
 			if plat != "" && plat != "all" {
@@ -199,10 +243,35 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 					rows = append(rows, rs...)
 				}
 			}
-			out = core.M("platform", plat, "count", len(rows), "courses", s.courseMaps(rows))
+			courses := s.courseMaps(rows)
+			if s.cacheStore != nil && acc != "" {
+				s.cacheStore.Write(slug, "courses_cache.json", courses)
+			}
+			out = core.M("platform", plat, "count", len(rows), "courses", courses, "cached", false)
 		case "/api/homework":
 			plat, acc := q.Get("platform"), q.Get("account")
 			undone := q.Get("only_undone") == "1"
+			slug := s.resolveAccount(acc)
+			if q.Get("cached") == "1" {
+				var rows []map[string]interface{}
+				if acc == "" {
+					rows = s.allAccountsCache("homework_cache.json")
+				} else {
+					rows = s.cacheStore.Read(slug, "homework_cache.json")
+				}
+				outMaps := []map[string]interface{}{}
+				for _, m := range rows {
+					if plat != "" && plat != "all" && core.JStr(m, "platform") != plat {
+						continue
+					}
+					if undone && containsAny(core.JStr(m, "state"), "已完成", "已提交") {
+						continue
+					}
+					outMaps = append(outMaps, m)
+				}
+				out = core.M("count", len(outMaps), "items", outMaps, "cached", true)
+				break
+			}
 			items := []core.HomeworkItem{}
 			plats := []string{"zhs", "icve", "chaoxing"}
 			if plat != "" && plat != "all" {
@@ -222,7 +291,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 					"state", h.State, "key", h.Key, "courseIndex", h.CourseIndex,
 					"platform_name", platName(h.Platform), "extra", h.Extra))
 			}
-			out = core.M("count", len(outMaps), "items", outMaps)
+			if s.cacheStore != nil && acc != "" {
+				s.cacheStore.Write(slug, "homework_cache.json", outMaps)
+			}
+			out = core.M("count", len(outMaps), "items", outMaps, "cached", false)
 		case "/api/tasks":
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(), "concurrency", s.queue.Concurrency())
 		case "/api/tasks/get":
@@ -239,6 +311,27 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if out == nil {
 				out = core.M("error", "not found")
 			}
+		case "/api/proxies":
+			out = core.M("items", s.proxyPool.List(), "stats", s.proxyPool.Stats())
+		case "/api/schedules":
+			out = core.M("items", s.scheduler.List())
+		case "/api/logs/activity":
+			out = core.M("items", s.logStore.Activity(q.Get("account"), q.Get("tag"), q.Get("platform"), clampLimit(q.Get("limit"), 500)))
+		case "/api/logs/activity/tags":
+			out = core.M("ok", true, "tags", s.logStore.Tags())
+		case "/api/logs/full":
+			items, e := s.logStore.Full(q.Get("account"), clampLimit(q.Get("limit"), 1000))
+			if e != nil {
+				out = core.M("error", e.Error())
+			} else {
+				out = core.M("ok", true, "items", items)
+			}
+		case "/api/login/nickname":
+			slug := q.Get("slug")
+			if slug == "" {
+				slug = "default"
+			}
+			out = core.M("ok", true, "slug", slug, "nickname", s.loginScanner.Nickname(slug))
 		default:
 			out = core.M("error", "not found", "path", path)
 		}
@@ -342,6 +435,32 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			} else {
 				out = core.M("error", "未实现")
 			}
+		case "/api/proxies/add":
+			out = core.M("ok", s.proxyPool.Add(core.JStr(d, "address")))
+		case "/api/proxies/remove":
+			out = core.M("ok", s.proxyPool.Remove(core.JStr(d, "address")))
+		case "/api/proxies/import":
+			out = core.M("ok", true, "added", s.proxyPool.ImportBatch(core.JStr(d, "text")))
+		case "/api/proxies/check":
+			out = core.M("items", s.proxyPool.CheckAll(core.JNum(d, "timeout_ms", 2000)))
+		case "/api/proxies/strategy":
+			s.proxyPool.SetStrategy(core.JStr(d, "strategy"))
+			out = core.M("ok", true, "strategy", s.proxyPool.Strategy())
+		case "/api/schedules/create":
+			out = s.scheduler.Create(core.JStr(d, "name"), core.JStr(d, "type"), core.JStr(d, "expr"),
+				core.JStr(d, "action"), core.JObj(d["payload"]))
+		case "/api/schedules/remove":
+			out = core.M("ok", s.scheduler.Remove(core.JStr(d, "id")))
+		case "/api/schedules/toggle":
+			on := false
+			if v, ok := d["enabled"].(bool); ok {
+				on = v
+			}
+			out = core.M("ok", s.scheduler.Toggle(core.JStr(d, "id"), on))
+		case "/api/qrlogin/import":
+			out = s.importCookies(d)
+		case "/api/qrlogin/clear":
+			out = s.clearLogin(d)
 		default:
 			out = core.M("error", "not found", "path", path)
 		}
@@ -572,6 +691,125 @@ func (s *Server) courseMaps(rows []core.CourseRow) []map[string]interface{} {
 			"brushable", r.Brushable(), "platform_name", platName(r.Platform)))
 	}
 	return out
+}
+
+// importCookies 导入 cookie（对齐 Java WebServer.importCookies）。
+func (s *Server) importCookies(d map[string]interface{}) map[string]interface{} {
+	slug := core.JStrDef(d, "slug", "default")
+	plat := core.JStrDef(d, "platform", "zhs")
+	text := strings.TrimSpace(core.JStr(d, "text"))
+	dir := s.profiles.Profile(slug).StateDir()
+	if !core.ValidSlug(slug) {
+		return core.M("ok", false, "message", "非法档案名")
+	}
+	_ = os.MkdirAll(dir, 0755)
+	// 学习通：整串 k=v;k=v 直接写 txt。
+	if plat == "chaoxing" && !strings.HasPrefix(text, "[") && !strings.HasPrefix(text, "{") {
+		if err := os.WriteFile(filepath.Join(dir, "chaoxing_cookies.txt"), []byte(text), 0644); err != nil {
+			return core.M("ok", false, "message", "写入失败")
+		}
+		s.logStore.Add("ok", slug+"：导入学习通 cookie", slug, plat, "login")
+		return core.M("ok", true, "count", len(strings.Split(text, ";")))
+	}
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, "cookie:") && len(text) >= 7 {
+		text = strings.TrimSpace(text[7:])
+	}
+	arr := []map[string]interface{}{}
+	if strings.HasPrefix(text, "[") {
+		var raw []map[string]interface{}
+		if json.Unmarshal([]byte(text), &raw) == nil {
+			for _, o := range raw {
+				n := core.JStr(o, "name")
+				if n != "" {
+					arr = append(arr, core.M("name", n, "value", core.JStr(o, "value"),
+						"domain", core.JStrDef(o, "domain", "zhihuishu.com"), "path", core.JStrDef(o, "path", "/")))
+				}
+			}
+		}
+	} else if strings.HasPrefix(text, "{") {
+		var o map[string]interface{}
+		if json.Unmarshal([]byte(text), &o) == nil {
+			for k, v := range o {
+				arr = append(arr, core.M("name", k, "value", fmt.Sprint(v), "domain", "zhihuishu.com", "path", "/"))
+			}
+		}
+	} else {
+		for _, part := range strings.Split(strings.ReplaceAll(text, "\n", ";"), ";") {
+			kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+			if len(kv) == 2 && strings.TrimSpace(kv[0]) != "" {
+				arr = append(arr, core.M("name", strings.TrimSpace(kv[0]), "value", strings.TrimSpace(kv[1]),
+					"domain", "zhihuishu.com", "path", "/"))
+			}
+		}
+	}
+	if len(arr) == 0 {
+		return core.M("ok", false, "message", "没解析出 cookie")
+	}
+	b, err := json.Marshal(arr)
+	if err != nil {
+		return core.M("ok", false, "message", "导入失败")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "cookies.json"), b, 0644)
+	s.logStore.Add("ok", slug+"：导入 "+strconv.Itoa(len(arr))+" 条 cookie", slug, plat, "login")
+	return core.M("ok", true, "count", len(arr))
+}
+
+// clearLogin 清除指定平台登录态文件（对齐 Java WebServer.clearLogin）。
+func (s *Server) clearLogin(d map[string]interface{}) map[string]interface{} {
+	slug := core.JStrDef(d, "slug", "default")
+	plat := core.JStrDef(d, "platform", "zhs")
+	var file string
+	switch plat {
+	case "zhs":
+		file = "cookies.json"
+	case "icve":
+		file = "session.json"
+	case "chaoxing":
+		file = "chaoxing_cookies.txt"
+	default:
+		return core.M("ok", false, "message", "未知平台")
+	}
+	p := filepath.Join(s.profiles.Profile(slug).StateDir(), file)
+	err := os.Remove(p)
+	return core.M("ok", true, "deleted", err == nil)
+}
+
+// resolveAccount 空 account 回落到当前档案（对齐 Java resolveSlug）。
+func (s *Server) resolveAccount(acc string) string {
+	if acc != "" {
+		return acc
+	}
+	return s.profiles.Current()
+}
+
+// allAccountsCache 空账号时聚合所有档案的缓存文件，每行补 account/accountName（对齐 Java）。
+func (s *Server) allAccountsCache(file string) []map[string]interface{} {
+	out := []map[string]interface{}{}
+	for _, p := range s.profiles.List() {
+		slug, name := p[0], p[1]
+		for _, row := range s.cacheStore.Read(slug, file) {
+			cp := make(map[string]interface{}, len(row)+2)
+			for k, v := range row {
+				cp[k] = v
+			}
+			cp["account"] = slug
+			cp["accountName"] = name
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+func clampLimit(raw string, def int) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		n = def
+	}
+	if n > 5000 {
+		n = 5000
+	}
+	return n
 }
 
 func platName(p string) string {

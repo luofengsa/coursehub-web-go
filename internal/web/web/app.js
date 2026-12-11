@@ -20,6 +20,9 @@ const PAGES = [
   ['courses','课程','▤','三平台课程与章节进度'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
+  ['proxies','代理池','⇢','代理节点与健康检查'],
+  ['schedules','计划任务','◷','定时与周期任务'],
+  ['activity','任务动态','◈','所有账号的刷课与作业动态'],
   ['settings','设置','⚙','答题来源与刷课参数'],
   ['manual','手动题库','✎','预置题目答案'],
   ['bankcache','题库缓存','▦','查看已缓存的题目答案'],
@@ -73,7 +76,7 @@ function renderNav(){
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,settings:pageSettings,manual:pageManual,bankcache:pageBankCache,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,settings:pageSettings,manual:pageManual,bankcache:pageBankCache,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -289,42 +292,38 @@ async function pageCourses(){
   renderCourseBody();
 }
 function renderCourseBody(){
-  const acc=pageAcc('courses');
-  if(!acc){ $('cBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找课程</div></div>'; return; }
-  const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','1'), undone=getFilter('cUndone','0');
+  const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','0'), undone=getFilter('cUndone','0');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
-    <select id="cPlat"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
-    <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''}> 含章节进度</label>
-    <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="renderCoursesLocal()"> 只看未完成</label>
-    <button class="btn primary" id="cLoadBtn" onclick="loadCourses()">加载课程</button>
+    <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
+    <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''} onchange="saveFilter('cDeep',this.checked?'1':'0')"> 含章节进度</label>
+    <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
+    <button class="btn primary" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
+    <button class="btn" id="cLoadBtn" onclick="loadCourses(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="cCount"></span>
-  </div><div id="cList"><div class="empty">选择平台后点「加载课程」</div></div></div>`;
-  // 筛选值变更时持久化
-  $('cPlat').onchange=e=>saveFilter('cPlat',e.target.value);
-  $('cDeep').onchange=e=>saveFilter('cDeep',e.target.checked?'1':'0');
-  $('cUndone').onchange=e=>saveFilter('cUndone',e.target.checked?'1':'0');
-  // 有缓存先显示，再静默刷新（不闪不清空）
-  if(COURSE_ROWS.length){ renderCoursesLocal(); loadCourses(true); }
-  else loadCourses();
+  </div><div id="cList"><div class="empty">正在读取缓存…</div></div></div>`;
+  // 进入页面先读服务端缓存（秒回），不触发重新扫描
+  loadCourses(true);
 }
 let COURSE_ROWS=[];
-async function loadCourses(silent){
-  const btn=$('cLoadBtn'); if(!silent && btn){btn.disabled=true;btn.textContent='加载中…';}
+async function loadCourses(cached){
+  const btn=cached?$('cLoadBtn'):$('cRescanBtn');
+  if(btn){btn.disabled=true;btn.textContent=cached?'读取中…':'扫描中…';}
   const plat=$('cPlat').value, deep=$('cDeep').checked?1:0;
-  if(!silent) $('cList').innerHTML='<div class="empty">加载中…</div>';
+  $('cList').innerHTML=`<div class="empty">${cached?'读取缓存中…':'正在重新扫描课程（可能较慢）…'}</div>`;
   const acc=pageAcc('courses');
-  // 一次拉全部（不带 only_undone），过滤交给前端，避免闪烁
-  let url=`/api/courses?platform=${plat}&deep=${deep}`;
+  let url=`/api/courses?platform=${plat}&deep=${deep}`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   const d=await api(url);
-  if(btn){btn.disabled=false;btn.textContent='加载课程';}
-  if(d.error){ $('cList').innerHTML=`<div class="empty">加载失败：${esc(d.message)}</div>`; return; }
+  if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
+  if(d.error){ $('cList').innerHTML=`<div class="empty">加载失败：${esc(d.message||d.error)}</div>`; return; }
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
-  const rows=undone ? COURSE_ROWS.filter(r=>!(r.total>0 && r.done>=r.total)) : COURSE_ROWS;
+  // 「只看未完成」只显示确有未完成任务点的课（total>0 且 done<total）；
+  // 无视频任务(total=0)/已全部完成(done>=total)都不算未完成。
+  const rows=undone ? COURSE_ROWS.filter(r=>r.total>0 && r.done<r.total) : COURSE_ROWS;
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
   if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程</div>'; return; }
   $('cList').innerHTML=`<table><thead><tr><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>
@@ -346,32 +345,27 @@ async function pageHomework(){
   renderHomeworkBody();
 }
 function renderHomeworkBody(){
-  const acc=pageAcc('homework');
-  if(!acc){ $('hBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找作业</div></div>'; return; }
   const plat=getFilter('hPlat',''), undone=getFilter('hUndone','1'), course=getFilter('hCourse','');
   $('hBody').innerHTML=`<div class="card"><div class="toolbar">
-    <select id="hPlat">${platOptions(plat)}</select>
-    <select id="hCourse" onchange="renderHomework()"><option value="">全部课程</option></select>
-    <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="renderHomework()"> 只看未完成</label>
-    <button class="btn primary" id="hScanBtn" onclick="loadHomework()">扫描作业</button>
+    <select id="hPlat" onchange="saveFilter('hPlat',this.value)">${platOptions(plat)}</select>
+    <select id="hCourse" onchange="saveFilter('hCourse',this.value);renderHomework()"><option value="">全部课程</option></select>
+    <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="saveFilter('hUndone',this.checked?'1':'0');renderHomework()"> 只看未完成</label>
+    <button class="btn primary" id="hScanBtn" onclick="loadHomework(false)" title="重新扫描并保存到服务端">重新扫描</button>
+    <button class="btn" id="hCacheBtn" onclick="loadHomework(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="hCount"></span>
-  </div><div id="hList"><div class="empty">点「扫描作业」读取待做作业</div></div></div>`;
-  $('hPlat').onchange=e=>saveFilter('hPlat',e.target.value);
-  $('hUndone').onchange=e=>{saveFilter('hUndone',e.target.checked?'1':'0');renderHomework();};
-  // 有缓存先渲染，再静默扫描
-  if(HW_ROWS.length){ renderHomework(); loadHomework(true); }
-  // 首次进不自动扫
+  </div><div id="hList"><div class="empty">正在读取缓存…</div></div></div>`;
+  // 进页面先读缓存，秒回
+  loadHomework(true);
 }
-async function loadHomework(silent){
-  const btn=$('hScanBtn'); if(!silent && btn){btn.disabled=true;btn.textContent='扫描中…';}
-  if(!silent) $('hList').innerHTML='<div class="empty">扫描中…（可能较慢）</div>';
-  const undone=$('hUndone').checked?1:0, acc=pageAcc('homework');
-  saveFilter('hUndone',undone);
-  saveFilter('hPlat',$('hPlat').value);
-  let url=`/api/homework?platform=${$('hPlat').value}`;
+async function loadHomework(cached){
+  const btn=cached?$('hCacheBtn'):$('hScanBtn');
+  if(btn){btn.disabled=true;btn.textContent=cached?'读取中…':'扫描中…';}
+  $('hList').innerHTML=`<div class="empty">${cached?'读取缓存中…':'正在重新扫描作业（可能较慢）…'}</div>`;
+  const acc=pageAcc('homework');
+  let url=`/api/homework?platform=${$('hPlat').value}`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   const d=await api(url);
-  if(btn){btn.disabled=false;btn.textContent='扫描作业';}
+  if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
   HW_ROWS=d.items||[];
   // 课程下拉
   const courses=[...new Set(HW_ROWS.map(r=>r.course))];
@@ -438,6 +432,96 @@ async function pageLogs(){
   $('logBox').innerHTML=rows.length?rows.map(l=>`<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span><span>${esc(l.message)}</span></div>`).join(''):'<div class="empty">暂无日志</div>';
 }
 async function clearLogs(){ await post('/api/logs/clear',{}); refresh(); }
+
+/* ---------- 代理池（对齐 Java） ---------- */
+async function pageProxies(){
+  $('content').innerHTML=`<div class="grid g2">
+    <div class="card"><h3>添加代理</h3><div class="desc">每行一个 host:port，支持批量</div>
+      <textarea id="pxText" placeholder="127.0.0.1:8080&#10;1.2.3.4:3128" style="width:100%;min-height:120px"></textarea>
+      <div class="row wrap" style="gap:8px;margin-top:10px"><button class="btn primary" onclick="addProxies()">添加</button><button class="btn" onclick="checkProxies()">健康检查</button></div>
+      <div class="row" style="gap:8px;margin-top:12px"><span class="small muted">策略</span><select id="pxStrategy" onchange="setPxStrategy()"><option value="round-robin">轮询</option><option value="random">随机</option><option value="least-used">最少使用</option></select></div></div>
+    <div class="card"><h3>节点列表</h3><div class="small muted" id="pxStats"></div><div id="pxList" style="margin-top:10px"></div></div></div>`;
+  const d=await api('/api/proxies');
+  const st=d.stats||{}; const ps=$('pxStats'); if(ps) ps.textContent=`共 ${st.total||0} 个，可用 ${st.alive||0} 个`;
+  const sel=$('pxStrategy'); if(sel) sel.value=st.strategy||'round-robin';
+  renderProxies(d.items||[]);
+}
+function renderProxies(items){
+  const el=$('pxList'); if(!el) return;
+  el.innerHTML=items.length?`<table><thead><tr><th>地址</th><th>状态</th><th>延迟</th><th>用量</th><th></th></tr></thead><tbody>`+
+    items.map(p=>`<tr><td>${esc(p.address)}</td><td><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td>${p.latency_ms>=0?esc(p.latency_ms)+'ms':'—'}</td><td>${esc(p.use_count||0)}</td><td><button class="btn sm danger" onclick="removeProxy(${js(p.address)})">删</button></td></tr>`).join('')+
+    '</tbody></table>':'<div class="empty">暂无代理节点</div>';
+}
+async function addProxies(){ const text=$('pxText').value; const d=await post('/api/proxies/import',{text}); toast('新增 '+(d.added||0)+' 个'); refresh(); }
+async function checkProxies(){ toast('检查中…'); const d=await post('/api/proxies/check',{timeout_ms:2000}); renderProxies(d.items||[]); toast('检查完成'); }
+async function removeProxy(addr){ await post('/api/proxies/remove',{address:addr}); refresh(); }
+async function setPxStrategy(){ const v=$('pxStrategy').value; await post('/api/proxies/strategy',{strategy:v}); toast('策略已更新'); }
+
+/* ---------- 计划任务（对齐 Java） ---------- */
+async function pageSchedules(){
+  $('content').innerHTML=`<div class="grid g2">
+    <div class="card"><h3>新建计划</h3>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">名称</span><input id="sName" style="flex:1" placeholder="每天早九刷课"></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">类型</span><select id="sType" onchange="schedTypeChange()"><option value="daily">每天</option><option value="weekly">每周</option><option value="interval">间隔</option></select></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">表达式</span><input id="sExpr" placeholder="09:00" style="flex:1"></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">动作</span><select id="sAction"><option value="brush">刷课</option><option value="doHomework">做作业</option></select></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">平台</span><select id="sPlat" onchange="loadSchedCourses()">${platOptions()}</select></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">账号</span><select id="sAcc" onchange="loadSchedCourses()">${accountOptions(true)}</select></div>
+      <div class="row" style="gap:8px;margin:8px 0"><span style="min-width:60px">课程</span><select id="sCourse" style="flex:1"><option value="">全部课程</option></select></div>
+      <button class="btn primary" style="margin-top:10px" onclick="createSchedule()">添加计划</button></div>
+    <div class="card"><h3>计划列表</h3><div id="sList" style="margin-top:10px"></div></div></div>`;
+  loadSchedCourses();
+  const d=await api('/api/schedules'); renderSchedules(d.items||[]);
+}
+function schedTypeChange(){ const t=$('sType').value, e=$('sExpr'); if(e) e.placeholder=t==='daily'?'09:00':t==='weekly'?'MON@09:00':'60'; }
+async function loadSchedCourses(){
+  const plat=$('sPlat').value, acc=$('sAcc').value, sel=$('sCourse'); if(!sel) return;
+  let u='/api/courses?platform='+encodeURIComponent(plat||'all')+'&deep=0'; if(acc) u+='&account='+encodeURIComponent(acc);
+  const d=await api(u); const courses=d.courses||[];
+  sel.innerHTML='<option value="">全部课程</option>'+courses.map(c=>`<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('');
+}
+function renderSchedules(items){
+  const el=$('sList'); if(!el) return;
+  el.innerHTML=items.length?items.map(r=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div><b>${esc(r.name)}</b><div class="small muted">${esc(r.type)} · ${esc(r.expr)} · ${esc(r.action)}</div></div>
+    <div class="row" style="gap:6px"><span class="tag ${r.enabled?'ok':'warn'}">${r.enabled?'启用':'停用'}</span>
+      <button class="btn sm" onclick="toggleSchedule(${js(r.id)},${!r.enabled})">${r.enabled?'停用':'启用'}</button>
+      <button class="btn sm danger" onclick="removeSchedule(${js(r.id)})">删</button></div></div>`).join(''):'<div class="empty">暂无计划</div>';
+}
+async function createSchedule(){
+  const name=$('sName').value, type=$('sType').value, expr=$('sExpr').value, action=$('sAction').value;
+  const platform=$('sPlat').value, account=$('sAcc').value, courseKey=$('sCourse').value;
+  const courseName=courseKey?($('sCourse').selectedOptions[0]?.text||''):'';
+  await post('/api/schedules/create',{name,type,expr,action,payload:{platform,account,courseKey,courseName}});
+  toast('计划已添加'); refresh();
+}
+async function toggleSchedule(id,enabled){ await post('/api/schedules/toggle',{id,enabled}); refresh(); }
+async function removeSchedule(id){ await post('/api/schedules/remove',{id}); refresh(); }
+
+/* ---------- 任务动态（对齐 Java） ---------- */
+const TAG_META={'task-start':'任务开始','filter':'筛选','course-start':'课程开始','chapter':'章节','course-done':'课程完成','task-end':'任务结束','homework':'作业','login':'登录'};
+let ACT_ACC='',ACT_TAG='',ACT_PLAT='';
+async function pageActivity(){
+  $('content').innerHTML=`<div class="card"><div class="toolbar" style="gap:8px"><h3 style="margin:0">任务动态</h3><span class="spacer"></span>
+    <select id="actAcc" onchange="ACT_ACC=this.value;renderActivity()"><option value="">全部账号</option></select>
+    <select id="actPlat" onchange="ACT_PLAT=this.value;renderActivity()">${platOptions()}</select>
+    <select id="actTag" onchange="ACT_TAG=this.value;renderActivity()"><option value="">全部类型</option></select>
+    <button class="btn sm" onclick="renderActivity()">↻</button></div><div id="actList" style="margin-top:12px"></div></div>`;
+  const [tags,accs]=await Promise.all([api('/api/logs/activity/tags'),api('/api/accounts')]);
+  const ts=$('actTag'); if(ts) ts.innerHTML='<option value="">全部类型</option>'+(tags.tags||[]).map(t=>`<option value="${esc(t)}">${esc(TAG_META[t]||t)}</option>`).join('');
+  const as=$('actAcc'); if(as) as.innerHTML='<option value="">全部账号</option>'+(accs.items||[]).map(a=>`<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join('');
+  renderActivity();
+}
+async function renderActivity(){
+  let u='/api/logs/activity?limit=300';
+  if(ACT_ACC) u+='&account='+encodeURIComponent(ACT_ACC);
+  if(ACT_PLAT) u+='&platform='+encodeURIComponent(ACT_PLAT);
+  if(ACT_TAG) u+='&tag='+encodeURIComponent(ACT_TAG);
+  const d=await api(u); const rows=d.items||[]; const el=$('actList'); if(!el) return;
+  el.innerHTML=rows.length?rows.map(r=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div><span class="tag ${r.level==='ok'?'ok':(r.level==='warn'||r.level==='err')?'err':''}">${esc(TAG_META[r.tag]||r.tag||r.level)}</span> <span>${esc(r.message)}</span></div>
+    <span class="small muted">${esc(r.account||'')} ${esc(platLabel(r.platform))} · ${new Date(r.time).toLocaleString()}</span></div>`).join(''):'<div class="empty">暂无动态，刷课/做作业后会记录</div>';
+}
 
 /* ---------- 设置（答题来源） ---------- */
 async function pageSettings(){

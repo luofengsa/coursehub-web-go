@@ -1,0 +1,114 @@
+package module
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// verifyAll 的通用签名，由 web 层注入（复用其 s.VerifyFn）。
+type VerifyAll func() []map[string]interface{}
+
+// LoginScanner 每 3 分钟后台扫描登录态，供 /api/accounts 叠加真实态、nickname 读取。
+type LoginScanner struct {
+	mu     sync.RWMutex
+	cache  map[string]map[string]interface{}
+	verify VerifyAll
+	root   string
+	stop   chan struct{}
+}
+
+func NewLoginScanner(root string, verify VerifyAll) *LoginScanner {
+	s := &LoginScanner{root: root, verify: verify, cache: map[string]map[string]interface{}{}, stop: make(chan struct{})}
+	s.refresh()
+	go s.loop()
+	return s
+}
+
+func (s *LoginScanner) loop() {
+	t := time.NewTicker(3 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			func() {
+				defer func() { _ = recover() }()
+				s.refresh()
+			}()
+		}
+	}
+}
+
+func (s *LoginScanner) Close() { close(s.stop) }
+
+func (s *LoginScanner) refresh() {
+	if s.verify == nil {
+		return
+	}
+	rows := s.verify()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range rows {
+		slug := str(row, "slug")
+		if slug == "" {
+			continue
+		}
+		s.cache[slug] = map[string]interface{}{
+			"zhs": str(row, "zhs"), "icve": str(row, "icve"), "chaoxing": str(row, "chaoxing"),
+		}
+	}
+}
+
+// Refresh 手动触发（/api/accounts/verify 前调用）。
+func (s *LoginScanner) Refresh() { s.refresh() }
+
+// Overlay 用真实态覆盖账号列表的三平台字段。
+func (s *LoginScanner) Overlay(accounts []map[string]interface{}) []map[string]interface{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]map[string]interface{}, len(accounts))
+	for i, a := range accounts {
+		cp := make(map[string]interface{}, len(a))
+		for k, v := range a {
+			cp[k] = v
+		}
+		if st, ok := s.cache[str(a, "slug")]; ok {
+			for _, p := range []string{"zhs", "icve", "chaoxing"} {
+				if v := str(st, p); v != "" {
+					cp[p] = v
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// Nickname 读取 profiles/<slug>/state/chaoxing_nickname.txt。
+func (s *LoginScanner) Nickname(slug string) string {
+	if slug == "" {
+		slug = "default"
+	}
+	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.root, "profiles", slug, "state", "chaoxing_nickname.txt"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func str(m map[string]interface{}, k string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[k].(string); ok {
+		return v
+	}
+	return ""
+}

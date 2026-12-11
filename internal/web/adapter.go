@@ -2,10 +2,12 @@ package web
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"coursehub/internal/core"
 	"coursehub/internal/platform"
+	"coursehub/internal/web/module"
 )
 
 // Wire 把平台实现接到 Server 的函数变量上。
@@ -210,4 +212,24 @@ func (s *Server) Wire() {
 	s.SaveTokenFn = func(slug, token string) error {
 		return platform.SaveToken(slug, token, stateOf(slug))
 	}
+
+	// 计划任务：dispatcher 把规则 payload 投递到任务队列（对齐 Java Scheduler→TaskQueue）。
+	s.scheduler = module.NewScheduler(filepath.Join(s.webDataDir, "schedules.json"),
+		func(action string, payload map[string]interface{}) {
+			name := core.JStr(payload, "name")
+			if name == "" {
+				name = "计划任务"
+			}
+			acc := core.JStr(payload, "account")
+			s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
+				return s.runTask(t, action, payload, cb)
+			})
+		})
+	// 登录态后台扫描（3 分钟）+ 真实态覆盖（对齐 Java LoginStateScanner）。
+	s.loginScanner = module.NewLoginScanner(s.root, func() []map[string]interface{} {
+		if s.VerifyFn == nil {
+			return []map[string]interface{}{}
+		}
+		return s.VerifyFn()
+	})
 }
