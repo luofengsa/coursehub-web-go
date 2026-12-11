@@ -1,0 +1,213 @@
+package web
+
+import (
+	"fmt"
+	"strings"
+
+	"coursehub/internal/core"
+	"coursehub/internal/platform"
+)
+
+// Wire 把平台实现接到 Server 的函数变量上。
+func (s *Server) Wire() {
+	stateOf := func(account string) string {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		return s.profiles.Profile(slug).StateDir()
+	}
+
+	// 答题增强：AI + 手动题库（全局共享）
+	ai := platform.NewAiAnswerClient(s.config, func(level, msg string) { s.log(level, "[AI] "+msg) })
+	manual := s.manual
+
+	// 断网恢复：所有平台请求网络错误时等待恢复再重试
+	guard := core.NewNetGuard(func(level, msg string) { s.log(level, msg) }, nil)
+
+	zhsOf := func(slug string) *platform.Zhs {
+		return platform.NewZhs(s.root, stateOf(slug), s.config.Get("question_bank", "token"), func(level, msg string) { s.log(level, msg) })
+	}
+	icveOf := func(slug string) *platform.Icve {
+		ic := platform.NewIcve()
+		_ = ic.LoadAuth(slug, stateOf(slug))
+		return ic
+	}
+	cxOf := func(slug string, task *core.Task) *platform.Chaoxing {
+		cx := platform.NewChaoxing(stateOf(slug))
+		cx.Http().SetGuard(guard)
+		if task != nil {
+			cx.SetStop(task.Cancelled) // 取消任务时刷课循环尽快退出
+		}
+		var prev func(map[string]interface{})
+		var vsink func(string, float64, int, int)
+		if task != nil {
+			prev = func(p map[string]interface{}) { task.SetPreview(p) }
+			vsink = func(name string, pct float64, played, dur int) {
+				if pct >= 100 {
+					task.RemoveVideo(name)
+				} else {
+					task.SetVideo(core.VideoProgress{Name: name, Pct: pct, Played: played, Duration: dur})
+				}
+			}
+		}
+		cx.Configure(ai, manual, prev, platform.NewCxCaptcha(cx.Http(), s.config.Get("captcha", "ocr_url"),
+			s.config.GetBool("captcha", "enabled", false), func(level, msg string) { s.log(level, msg) }), vsink)
+		return cx
+	}
+	cxPlain := func(slug string) *platform.Chaoxing { return cxOf(slug, nil) }
+
+	s.CoursesFn = func(plat, account string, deep bool) ([]core.CourseRow, error) {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		switch plat {
+		case "zhs":
+			return zhsOf(slug).Courses(deep)
+		case "icve":
+			return icveOf(slug).Courses(deep)
+		case "chaoxing":
+			return cxPlain(slug).Courses(deep)
+		}
+		return nil, fmt.Errorf("未知平台：%s", plat)
+	}
+
+	s.HomeworkFn = func(plat, account string) []core.HomeworkItem {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		switch plat {
+		case "zhs":
+			return zhsOf(slug).ScanHomework()
+		case "icve":
+			return icveOf(slug).ScanHomework()
+		case "chaoxing":
+			return cxPlain(slug).ScanHomework()
+		}
+		return nil
+	}
+
+	s.BrushFn = func(plat, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		switch plat {
+		case "zhs":
+			return zhsOf(slug).Brush(rows, cb)
+		case "icve":
+			return icveOf(slug).Brush(rows, cb)
+		case "chaoxing":
+			return cxOf(slug, task).Brush(rows, cb)
+		}
+		return fmt.Errorf("未知平台：%s", plat)
+	}
+
+	s.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), stop func() bool) error {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		// 按 key 前缀分组：cxhw:/cx: → 学习通，其它 → 智慧树
+		cxItems, zhsKeys := []core.HomeworkItem{}, []string{}
+		cxKeys := map[string]bool{}
+		for _, k := range keys {
+			if strings.HasPrefix(k, "cxhw:") || strings.HasPrefix(k, "cx:") {
+				cxKeys[k] = true
+			} else {
+				zhsKeys = append(zhsKeys, k)
+			}
+		}
+		for _, it := range items {
+			if cxKeys[it.Key] {
+				cxItems = append(cxItems, it)
+			}
+		}
+		var errs []string
+		if len(cxItems) > 0 {
+			cx := cxOf(slug, nil)
+			for i, hw := range cxItems {
+				if stop != nil && stop() {
+					break
+				}
+				wrap := func(n string, pct float64, d string) { cb(n, float64(i+1)*100/float64(len(cxItems)), d) }
+				var res string
+				var err error
+				switch {
+				case strings.HasPrefix(hw.Key, "cxhw:") && hw.Extra["url"] != "":
+					res, err = cx.DoCourseHomework(hw, true, wrap)
+				case strings.HasPrefix(hw.Key, "cx:"):
+					res, err = cx.AnswerChapterWork(hw, wrap)
+				default:
+					continue
+				}
+				if err != nil {
+					errs = append(errs, hw.Name+":"+err.Error())
+				} else {
+					cb(hw.Name, 100, res)
+				}
+			}
+		}
+		if len(zhsKeys) > 0 {
+			if err := zhsOf(slug).DoHomework(zhsKeys, cb, stop); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("%s", strings.Join(errs, "; "))
+		}
+		return nil
+	}
+
+	s.VerifyFn = func() []map[string]interface{} {
+		out := []map[string]interface{}{}
+		for _, p := range s.profiles.List() {
+			slug := p[0]
+			out = append(out, core.M("slug", slug, "name", p[1],
+				"zhs", zhsOf(slug).VerifyLogin(),
+				"icve", icveOf(slug).VerifyLogin(),
+				"chaoxing", cxPlain(slug).VerifyLogin()))
+		}
+		return out
+	}
+
+	s.LoginStartFn = func(plat, slug string) (string, string, error) {
+		if plat == "chaoxing" {
+			sess, err := platform.StartCxQR(slug, stateOf(slug))
+			if err != nil {
+				return "", "", err
+			}
+			return sess.ID, sess.QR, nil
+		}
+		sess, err := zhsOf(slug).StartQR(slug)
+		if err != nil {
+			return "", "", err
+		}
+		return sess.ID, sess.QR, nil
+	}
+
+	s.LoginPollFn = func(plat, id string) map[string]interface{} {
+		// PollQR 按 id 前缀统一分发（CXQ=学习通，Q=智慧树）
+		if sess := platform.PollQR(id); sess != nil {
+			m := core.M("id", sess.ID, "slug", sess.Slug, "platform", sess.Platform,
+				"qr", sess.QR, "state", sess.State, "message", sess.Message)
+			// 学习通双因子：把二次校验跳转地址透给前端（need2fa 状态）。
+			if sess.Platform == "chaoxing" {
+				if cq := platform.PollCxQR(id); cq != nil && cq.TwoFactorURL != "" {
+					m["twoFactorUrl"] = cq.TwoFactorURL
+				}
+			}
+			return m
+		}
+		return nil
+	}
+
+	s.LoginPwdFn = func(slug, user, pass string) (bool, string) {
+		return platform.LoginPassword(slug, user, pass, stateOf(slug))
+	}
+	s.SaveTokenFn = func(slug, token string) error {
+		return platform.SaveToken(slug, token, stateOf(slug))
+	}
+}

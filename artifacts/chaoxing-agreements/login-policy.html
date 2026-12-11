@@ -1,0 +1,231 @@
+
+
+
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+	<head>
+		<meta charset="utf-8">
+		<meta content="IE=edge,chrome=1" http-equiv="X-UA-Compatible">
+		<meta http-equiv='description' content='Ceeile Carine'>
+		<meta name='description' content='Ceeile Carine'>
+		<meta name='keywords' content='Ceeile Carine'> 
+		<meta name="viewport" content="width=device-width, initial-scale=1,maximum-scale=1, user-scalable=no" />
+		<meta name="format-detection" content="telephone=no" />
+		<meta name="apple-mobile-web-app-capable" content="yes"/>
+		<title>学习通登录政策</title>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/style.css"/>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/mobile.css"/>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/picker-extend.css"/>
+	    <style>
+	    	*{margin:0;padding:0;-webkit-box-sizing: border-box;box-sizing: border-box; -webkit-touch-callout: none; -webkit-text-size-adjust: none;-webkit-tap-highlight-color:rgba(0,0,0,0);}
+			body{font:14px/1.5 "Microsoft YaHei", Arial, Helvetica, sans-serif;color:#333;-webkit-font-smoothing:antialiased}
+	    	.mainWrap{
+	    		padding: 12px 15px 28px;
+	    	}
+	    	p{
+	    		font-size: 16px;
+	    		line-height: 1.75;
+	    		margin: 10px 0;
+	    	}
+	    	b{font-weight: bold;}
+	    	h1{
+	    		font-size: 17px;
+	    		font-weight: bold;
+	    		line-height: 1.3;
+	    		margin-top: 30px;
+	    	}
+	    	h2{
+	    		font-weight: bold;
+	    		font-size: 16px;
+	    		line-height: 1.75;
+	    		margin-top: 12px;
+	    	}
+	    </style>
+		<script type="text/javascript" src="/res/js/jquery.min.js"></script>
+		<script type="text/javascript" src="/res/agree/js/rem750.js"></script>
+		<script type="text/javascript" src="/res/agree/js/picker-extend.js"></script>
+
+		
+		<script type="text/javascript">
+			var protocol = window.location.protocol;
+			var note_base = 'https://noteyd.chaoxing.com';
+			if(protocol == 'http:'){
+				//note_base = 'http://note.yd.chaoxing.com';
+			}
+			note_rich_url = note_base + '/res/plugin/ueditor4thirdparty/rich.text.util.js?t=' + new Date().getTime();
+			document.write("<script src='"+note_rich_url+"'><\/script>");
+			
+			var link = document.createElement('link');
+			link.type = 'image/x-icon';
+			link.rel = 'shortcut icon';
+			link.href = '/res/ico/favicon_guokeda.ico';
+			document.getElementsByTagName('head')[0].appendChild(link);
+			    
+			var appId = '1000' || '';
+			var configType = 7 || '';
+			var showBack = '' || '';
+			
+			function registerMenu() {
+				if(configType != '1'){
+					return;
+				}
+				//添加撤回
+				if (showBack == 'show') {
+					AppUtils.customMenu({
+						index: 0,
+						height: 50,
+						width: 50,
+						// icon:"https://p.cldisk.com/star3/origin/5179124b0d481269bc4e8caf5d538b92.png?rw=180&rh=75&_fileSize=1690&_orientation=1",
+						menu: '撤回',
+						option: 'popRecall("show")'
+					});
+
+					//点击外链时隐藏定制的菜单
+					//设置富文本插件的链接打开回调（rich.text.common.js中打开新页面前回调RichTextUitl.onLinkOpen，插件部署后生效）
+					if(typeof RichTextUitl != 'undefined'){
+						RichTextUitl.onLinkOpen = function(){
+							if(typeof AppUtils != 'undefined'){
+								AppUtils.customMenu({index: 0, show: 0});
+							}
+						};
+					}
+				}
+			}
+			
+			
+			function popRecall(type){
+				if(type == 'show'){
+					$('.mask').show();
+				}else{
+					$('.mask').hide();
+				}
+			}
+			
+			function toRecall(){
+				jsBridge.postNotification('CLIENT_LOGOUT', {});
+			}
+			function _jsBridgeReady(){
+				registerMenu();
+			}
+			
+		</script>
+	</head>
+	<body class="noSelect">
+		<div id="box">
+			<div class="mask" style="display: none;">
+				<div class="popDiv">
+					<div class="popCenter"><h2>温馨提示</h2>撤回后需要重新同意隐私协议才能正常使用App</div>
+					<div class="Btmdiv">
+						<a href="javascript:toRecall();" class="redColor">确定撤回</a><a href="javascript:popRecall('cancle');" class="cancle">取消</a>
+					</div>
+				</div>
+			</div>
+			
+			<div class="mainWrap richtext"></div>
+			<input type="hidden" id="contentHide" value="&lt;p element-id=&#034;vjbgktn2&#034; style=&#034;text-align: center;&#034;&gt;登录政策&amp;nbsp;&lt;/p&gt;
+&lt;p element-id=&#034;qt70gd8c&#034; style=&#034;text-align: right;&#034;&gt;【更新日期：2022 年 10 月 08 日】&lt;/p&gt;
+&lt;p element-id=&#034;hu90qtmo&#034; style=&#034;text-align: right;&#034;&gt;【生效日期：2022 年 10 月 08 日】&lt;/p&gt;
+&lt;p element-id=&#034;lgcdkhv7&#034;&gt;&lt;br&gt;&lt;/p&gt;
+&lt;p element-id=&#034;ejmt4v0b&#034;&gt;&amp;nbsp;&lt;/p&gt;
+&lt;p element-id=&#034;usj6bl4n&#034;&gt;尊敬的用户，欢迎您注册、登录学习通。我们将按照《登录政策》处理您的个人信息，因此请您务必在注册、登录学习通之前，认真完整地阅读并理解、同意本政策条款。&amp;nbsp;&lt;/p&gt;
+&lt;p element-id=&#034;4qnab3f5&#034;&gt;&lt;br&gt;&lt;/p&gt;
+&lt;p element-id=&#034;thanidx7&#034;&gt;&lt;br&gt;&lt;/p&gt;
+&lt;p element-id=&#034;3qwz70tp&#034;&gt;注册&lt;/p&gt;
+&lt;p element-id=&#034;4dtw9bsj&#034;&gt;（1）个人用户注册：当您注册时，您需要向我们提供您准备使用的您本人的手机号码，届时我们将通过发送短信验证码的方式来验证您的身份是否有效。若您属于教师用户，那么当您向学习通申请学校培训时，系统将自动填写您注册账户时所登记的手机号码。基于国家法律法规规定的网络实名制要求和账户安全保障需要，若您不提供此项信息，将会导致部分功能无法正常使用。&lt;/p&gt;
+&lt;p element-id=&#034;hmnv1lzb&#034;&gt;（2）单位用户注册：单位用户注册需提供个人姓名、登录账号（学号/工号）以便单位进行管理和统计，注册所需信息由单位管理者征集并进行统一录入，完成账户注册。单位用户使用单位提前注册的账户信息登录使用学习通，自行提供手机号码进行账户绑定（绑定后单位用户可使用手机号登录与重设密码）。&lt;/p&gt;
+&lt;p element-id=&#034;sf9lzx87&#034;&gt;&lt;br&gt;&lt;/p&gt;
+&lt;p element-id=&#034;7bqpkcsi&#034;&gt;&lt;br&gt;&lt;/p&gt;
+&lt;p element-id=&#034;s6mwoqcv&#034;&gt;登录&lt;/p&gt;
+&lt;p element-id=&#034;efx5juwl&#034;&gt;当您使用登录功能时，您需要向我们提供您注册时的手机号码，并在输入验证码或密码后进行登录；针对单位用户， 您可以通过输入您注册时的登录账号（学号/工号）和密码的方式进行登 录；当您忘记登录密码需要找回密码时，您需要向我们提供您注册时所用的手机号码或登录账号（学号/工号），我们会向该手机号码发送验证码验证单位账号信息，待验证成功后，您可以通过输入新密码并重新登录。请您注意，若您提供的手机号码未在本平台进行注册过，我们将通过快速注册方式直接为您注册学习通账号并为您登录。此类信息属于登录功能的必要信息，若您不提供，您将无法正常登录。&lt;/p&gt;
+&lt;p element-id=&#034;7e8w4fhs&#034;&gt;&lt;br&gt;&lt;/p&gt;">
+		</div>
+	</body>
+	<script>
+		<!-- 加载配置文件 -->
+		RichTextUitl.loadDetailPageProfile(true,true,false,false,true);
+		<!-- 渲染富文本内容 -->
+		var rtf_content = $("#contentHide").val();
+		var appName = '学习通' || '我们';
+		if(appName == '我们'){
+			appName = '学习通';
+		}
+		var unitName = '' || '';
+		var defaultConfig = 'false' || 'false';
+		if(defaultConfig == 'true' && rtf_content != ''){
+			var default_appName = '学习通';
+			var default_unitName = '北京世纪超星信息技术发展有限责任公司';
+			var re1 = new RegExp(default_appName,"g"); //定义正则表达式
+			//第一个参数是要替换掉的内容，第二个参数"g"表示替换全部（global）。
+			if(appName != '学习通'){
+				rtf_content = rtf_content.replace(re1, appName); //第一个参数是正则表达式。
+			}
+			if(unitName != '' && default_unitName != ''){
+				var re2 = new RegExp(default_unitName,"g"); //定义正则表达式
+				//第一个参数是要替换掉的内容，第二个参数"g"表示替换全部（global）。
+				rtf_content = rtf_content.replace(re2, unitName); //第一个参数是正则表达式。
+			}
+			
+			// 未成年链接替换
+			var new_minor_url = location.protocol+"//"+location.host + "/agree/agreement?appId=1000&type=4"
+			if (rtf_content.indexOf("https://homewh.chaoxing.com/html/agree/minor.html") > 0) {
+				rtf_content = rtf_content.replaceAll("https://homewh.chaoxing.com/html/agree/minor.html", new_minor_url);
+			}
+			if (rtf_content.indexOf("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=4") > 0) {
+				rtf_content = rtf_content.replaceAll("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=4", new_minor_url);
+			}
+
+			// 隐私协议替换
+			var new_privacy_url = location.protocol + "//" + location.host + "/agree/agreement?appId=1000&type=1"
+			if (rtf_content.indexOf("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=1") > 0) {
+				rtf_content = rtf_content.replaceAll("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=1", new_privacy_url);
+			}
+			//单位地址替换
+			var new_unit_url = ""
+			if (rtf_content.indexOf("北京市海淀区北京市海淀区上地三街9号金隅嘉华大厦C座710室") > 0 && new_unit_url !== "") {
+				rtf_content = rtf_content.replaceAll("北京市海淀区北京市海淀区上地三街9号金隅嘉华大厦C座710室", new_unit_url);
+			}
+			//邮箱地址替换
+			var new_mail_url = ""
+			if (rtf_content.indexOf("tsk@aichaoxing.com") > 0 && new_mail_url !== "") {
+				rtf_content = rtf_content.replaceAll("tsk@aichaoxing.com", new_mail_url);
+			}
+		}
+	
+		<!-- 富文本内容渲染到页面之前进行的操作-->
+		rtf_content = RichTextUitl.beforeSetRtfContent(rtf_content);
+	
+		$('.mainWrap').html(rtf_content);
+	
+		<!-- 富文本内容渲染到页面之后进行的操作-->
+		RichTextUitl.afterPageRendered($('.mainWrap')[0]);
+		
+		var type = '7' || '';
+		var len='1';
+		
+		var versionArray = []
+		if(type == 1 && len > 0){
+			
+				versionArray.push(20220902); //js中可以使用此标签，将EL表达式中的值push到数组中
+			
+		}
+		
+		var pickerExtend1 = new PickerExtend({
+			trigger: '.blue',
+			title: '选择版本号',
+			flexibleHeight: '45',
+			wheels: [
+				{data:versionArray}
+			],
+			ensureBtnColor: '#0099FF',
+			cancelBtnColor: '#0099FF',
+			titleColor: '#333333',
+			textColor: '#333333',
+			position:0,
+			triggerDisplayData: false,
+			callback(index) {
+				$('#chooseVersion').html(this.curValue[0]);
+				window.location.href = '/agree/agreement?appId=1000&type=1&versionTag='+this.curValue[0]+'#INNER';
+			}
+		});
+	</script>
+</html>

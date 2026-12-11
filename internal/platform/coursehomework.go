@@ -1,0 +1,334 @@
+package platform
+
+import (
+	"fmt"
+	"html"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"coursehub/internal/core"
+)
+
+// hwQ 一道作业题。
+// id=题目 id，code=题型码（0单选/1多选/2填空/3判断/4简答…），title=题干，opts=选项文本。
+type hwQ struct {
+	id, code, title string
+	opts            []string
+}
+
+var (
+	// Go regexp 无 lookahead：先定位所有 questionLi 起点，再按相邻起点切块（见 parseHwQuestions）。
+	reQuestionStart = regexp.MustCompile(`(?s)<div\b[^>]*class="[^"]*questionLi[^"]*"[^>]*\bid="question(\d+)"[^>]*>`)
+	reAnswerType    = regexp.MustCompile(`(?s)name="answertype(\d+)"[^>]*value="([^"]*)"`)
+	reStem          = regexp.MustCompile(`(?s)<h3\b[^>]*class="[^"]*(?:mark_name|Zy_TItle)[^"]*"[^>]*>(.*?)</h3>`)
+	reOptionLabel   = regexp.MustCompile(`(?s)<div\b[^>]*role="(?:radio|checkbox)"[^>]*aria-label='([^']*)'[^>]*qid="\d+"[^>]*>`)
+	reFormAction    = regexp.MustCompile(`(?s)<form\b[^>]*id="submitForm"[^>]*action="([^"]*)"`)
+	reNamedInput    = regexp.MustCompile(`(?s)<input\b[^>]*>`)
+)
+
+// attrOf 从标签里取属性值（兼容属性顺序）。
+func attrOf(tag, name string) string {
+	// 用通用属性正则（reHwAttrName/Value 仅示例，这里按 name 动态构造避免跨文件重名）。
+	re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(name) + `="([^"]*)"`)
+	if m := re.FindStringSubmatch(tag); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
+
+// parseHwQuestions 从作业作答页 HTML 解析全部题目。
+// 真实结构（实测 2026-12-11，26 题单选）：
+//
+//	<div class="questionLi ..." id="question<qid>" typeName="单选题" ...>
+//	  <h3 class="mark_name ...">1.<span>(单选题,5分)</span>题干文字</h3>
+//	  <input name="answertype<qid>" value="0">
+//	  <input name="answer<qid>" value="">
+//	  <div role="radio" aria-label='A 选项内容' qid="<qid>" qtype="0">…</div>
+func parseHwQuestions(page string) []hwQ {
+	out := []hwQ{}
+	starts := reQuestionStart.FindAllStringSubmatchIndex(page, -1)
+	for i, loc := range starts {
+		qid := page[loc[2]:loc[3]]
+		end := len(page)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		body := page[loc[1]:end]
+		code := ""
+		if m := reAnswerType.FindStringSubmatch(body); len(m) >= 2 && m[1] == qid {
+			code = m[2]
+		}
+		// 题干：去序号与「(题型,分数)」span，保留正文。
+		title := ""
+		if m := reStem.FindStringSubmatch(body); len(m) > 1 {
+			t := reTag.ReplaceAllString(m[1], "")
+			t = html.UnescapeString(t)
+			// 形如 "1.(单选题,5分)题干文字"，去掉开头的序号与括号说明。
+			t = reLeadMeta.ReplaceAllString(t, "")
+			title = strings.TrimSpace(t)
+		}
+		if title == "" {
+			title = "题目" + qid
+		}
+		// 选项：aria-label='A 感知智能选择' → "A 感知智能选择"
+		opts := []string{}
+		for _, om := range reOptionLabel.FindAllStringSubmatch(body, -1) {
+			o := strings.TrimSpace(om[1])
+			if o != "" {
+				opts = append(opts, o)
+			}
+		}
+		out = append(out, hwQ{qid, code, title, opts})
+	}
+	return out
+}
+
+var reLeadMeta = regexp.MustCompile(`(?s)^\s*\d+[\.、]\s*(?:[（(][^)）]*[)）])?\s*`)
+
+// DoCourseHomework 做一份课程「作业」标签页作业（hw.Extra["url"] = /mooc-ans/mooc2/work/task?...）。
+// 完整链路（协议 35/42 号，真实回执验证）：
+//  1. GET 答题页 → 解析题目 DOM + 16 隐藏域 + #submitForm action
+//  2. 题库/手动/AI 查答案，选择题归一为选项字母
+//  3. submit=true 时先 GET /work/validate，status==3 才可提交
+//  4. POST <form action>&ua=pc&formType=post&saveStatus=1&version=1（暂存再加 pyFlag=1）
+func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(string, float64, string)) (string, error) {
+	hwURL := hw.Extra["url"]
+	if hwURL == "" {
+		return "failed", fmt.Errorf("作业缺少 URL")
+	}
+	r, err := s.http.Get(hwURL, nil)
+	if err != nil || !r.OK() {
+		return "failed", fmt.Errorf("打开作业失败 HTTP %d", r.Status)
+	}
+	html := r.Body
+	if strings.Contains(html, "已批阅") && !strings.Contains(html, "answertype") {
+		return "skipped", nil
+	}
+	qs := parseHwQuestions(html)
+	if len(qs) == 0 {
+		if cb != nil {
+			cb(hw.Name, 100, "无题目（可能已提交/截止）")
+		}
+		return "skipped", nil
+	}
+	if cb != nil {
+		cb(hw.Name, 10, fmt.Sprintf("作业共 %d 题", len(qs)))
+	}
+
+	// 查答案：题库 → 手动 → AI。选择题答案归一为选项字母。
+	qt := func(code string) int {
+		switch code {
+		case "0":
+			return 1 // 单选
+		case "1":
+			return 2 // 多选
+		case "2", "9", "10":
+			return 3 // 填空
+		case "3":
+			return 14 // 判断
+		default:
+			return 1
+		}
+	}
+	raw := make([]string, len(qs))
+	for i, q := range qs {
+		raw[i] = BankQuery(q.title, qt(q.code), "")
+		if raw[i] == "" && s.manual != nil {
+			raw[i] = s.manual.Get(q.title)
+		}
+	}
+	if s.ai != nil && s.ai.Available() {
+		miss, idx := []AiQuestion{}, []int{}
+		for i, a := range raw {
+			if a == "" {
+				miss = append(miss, AiQuestion{Type: qs[i].code, Title: qs[i].title, Options: qs[i].opts})
+				idx = append(idx, i)
+			}
+		}
+		if len(miss) > 0 {
+			got := s.ai.Answer(miss)
+			for k, i := range idx {
+				if k < len(got) {
+					raw[i] = got[k]
+				}
+			}
+		}
+	}
+	for i := range qs {
+		raw[i] = normalizeHwAnswer(qs[i], raw[i])
+	}
+	if s.preview != nil {
+		pq := []map[string]interface{}{}
+		for i, q := range qs {
+			pq = append(pq, core.M("title", q.title, "answer", raw[i]))
+		}
+		s.preview(core.M("title", hw.Name, "total", len(qs), "questions", pq, "phase", "已填答案"))
+	}
+
+	// 提交前风控校验：status==3 才可直接提交；2 需验证码（程序侧停手）。
+	if submit {
+		courseID, classID, cpi := hw.Extra["courseId"], hw.Extra["clazzId"], hw.Extra["cpi"]
+		vr, ve := s.http.Get("https://mooc1.chaoxing.com/mooc-ans/work/validate?courseId="+url.QueryEscape(courseID)+
+			"&classId="+url.QueryEscape(classID)+"&cpi="+url.QueryEscape(cpi), nil)
+		if ve != nil || !vr.OK() {
+			return "failed", fmt.Errorf("提交前校验失败 HTTP %d", vr.Status)
+		}
+		status := core.JNum(core.JObj(core.Parse(vr.Body)), "status", -1)
+		if status == 2 {
+			return "failed", fmt.Errorf("需要验证码，请在浏览器完成验证后重试")
+		}
+		if status != 3 {
+			return "failed", fmt.Errorf("提交前校验未通过：status=%d", status)
+		}
+	}
+
+	// 组装 body：#submitForm 全部具名 hidden（含 enc_work/totalQuestionNum 等）+ 逐题答案。
+	form := url.Values{}
+	for _, tag := range reNamedInput.FindAllString(html, -1) {
+		n, v := attrOf(tag, "name"), attrOf(tag, "value")
+		if n == "" || strings.HasPrefix(n, "answer") {
+			continue // 答案单独写
+		}
+		form.Set(n, v)
+	}
+	ids := []string{}
+	for i, q := range qs {
+		form.Set("answer"+q.id, raw[i])
+		form.Set("answertype"+q.id, q.code)
+		ids = append(ids, q.id)
+	}
+	form.Set("answerwqbid", strings.Join(ids, ",")+",")
+	if submit {
+		form.Set("pyFlag", "")
+	} else {
+		form.Set("pyFlag", "1")
+	}
+
+	// form action（已含 token/totalQuestionNum/_classId/courseid），补提交固定 query。
+	action := ""
+	if m := reFormAction.FindStringSubmatch(html); len(m) >= 2 {
+		action = m[1]
+	}
+	if action == "" {
+		action = "/mooc-ans/work/addStudentWorkNewWeb?_classId=" + url.QueryEscape(hw.Extra["clazzId"]) +
+			"&courseid=" + url.QueryEscape(hw.Extra["courseId"]) + "&token=" + url.QueryEscape(hw.Extra["enc"])
+	}
+	if strings.HasPrefix(action, "/") {
+		action = "https://mooc1.chaoxing.com" + action
+	}
+	sep := "?"
+	if strings.Contains(action, "?") {
+		sep = "&"
+	}
+	postURL := action + sep + "ua=pc&formType=post&saveStatus=1&version=1"
+	resp, err := s.http.PostForm(postURL, form.Encode(), map[string]string{
+		"X-Requested-With": "XMLHttpRequest",
+		"Origin":           "https://mooc1.chaoxing.com",
+		"Referer":          hwURL,
+	})
+	if err != nil || !resp.OK() {
+		return "failed", fmt.Errorf("提交失败 HTTP %d", resp.Status)
+	}
+	ok := core.JBool(core.JObj(core.Parse(resp.Body))["status"])
+	if cb != nil {
+		cb(hw.Name, 100, fmt.Sprintf("作业%s", statusWord2(ok && submit)))
+	}
+	if ok && submit {
+		return "submitted", nil
+	}
+	if ok {
+		return "saved", nil
+	}
+	return "failed", fmt.Errorf("提交未被接受：%s", shortStr(resp.Body, 100))
+}
+
+// normalizeHwAnswer 把题库/AI 返回的答案归一为该题型的服务端取值。
+// 选择题（0/1）服务端要选项字母（实测 A/B/C/D），填空/判断/简答保留文本。
+func normalizeHwAnswer(q hwQ, ans string) string {
+	a := strings.TrimSpace(ans)
+	if a == "" {
+		if q.code == "3" {
+			return "true" // 判断题兜底
+		}
+		if len(q.opts) > 0 {
+			return "A" // 兜底选第一项
+		}
+		return ""
+	}
+	if q.code == "3" {
+		// 判断题：服务端选项 data=true/false，题库/AI 常返回"正确/错误"。
+		return normalizeWorkAnswer("3", a)
+	}
+	if q.code == "0" || q.code == "1" {
+		// 已是大写/小写字母（可能多选 "A,B"）直接返回。
+		if reAnswerLetters.MatchString(a) {
+			return strings.ToUpper(a)
+		}
+		// 否则按选项文本/序号反查字母。
+		for _, o := range q.opts {
+			label := strings.TrimSpace(o)
+			letter := ""
+			if len(label) > 0 && (label[0] >= 'A' && label[0] <= 'Z') {
+				letter = string(label[0])
+				label = strings.TrimSpace(label[1:])
+			}
+			if label != "" && (strings.EqualFold(a, label) || strings.Contains(label, a) || strings.Contains(a, label)) {
+				return letter
+			}
+		}
+	}
+	return a
+}
+
+var reAnswerLetters = regexp.MustCompile(`(?i)^[a-z](?:\s*,\s*[a-z])*$`)
+
+func statusWord2(ok bool) string {
+	if ok {
+		return "提交成功"
+	}
+	return "保存成功"
+}
+func shortStr(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+func maxI(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+func optIDs(opts []string) []string {
+	out := make([]string, len(opts))
+	for i := range opts {
+		out[i] = fmt.Sprint(i + 1)
+	}
+	return out
+}
+func randomHwAnswer(q hwQ) string {
+	if len(q.opts) == 0 {
+		return ""
+	}
+	return "A"
+}
+func (s *Chaoxing) answerMatches(q hwQ, ans string) bool {
+	a := strings.ToLower(strings.TrimSpace(ans))
+	if a == "" {
+		return false
+	}
+	for _, o := range q.opts {
+		lo := strings.ToLower(strings.TrimSpace(o))
+		if a == lo || strings.Contains(a, lo) || strings.Contains(lo, a) {
+			return true
+		}
+	}
+	for _, id := range optIDs(q.opts) {
+		if a == strings.ToLower(id) {
+			return true
+		}
+	}
+	return false
+}

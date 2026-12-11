@@ -1,0 +1,32 @@
+# 测试数据/登录态
+profiles/
+shared/
+*.db
+question-bank.json
+cookies.json
+chaoxing_cookies.txt
+session.json
+
+# 敏感配置（含 AI API key / 题库 token）
+web-data/config.ini
+
+# 编译产物
+*.exe
+
+# 运行时数据目录（保留占位文件除外，见下）
+web-data/*.json
+
+# 本地诊断样本/临时产物
+internal/platform/hw_task_dump.html
+internal/platform/*_dump.html
+*.tmp
+.DS_Store
+
+# 一次性脚本/历史代码备份
+_replace_*.py
+code-backup-*/
+
+# Go 缓存/测试产物
+*.test
+*.out
+coverage.txt

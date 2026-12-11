@@ -1,0 +1,236 @@
+
+
+
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+	<head>
+		<meta charset="utf-8">
+		<meta content="IE=edge,chrome=1" http-equiv="X-UA-Compatible">
+		<meta http-equiv='description' content='Ceeile Carine'>
+		<meta name='description' content='Ceeile Carine'>
+		<meta name='keywords' content='Ceeile Carine'> 
+		<meta name="viewport" content="width=device-width, initial-scale=1,maximum-scale=1, user-scalable=no" />
+		<meta name="format-detection" content="telephone=no" />
+		<meta name="apple-mobile-web-app-capable" content="yes"/>
+		<title>学习通人脸识别协议</title>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/style.css"/>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/mobile.css"/>
+		<link type="text/css" rel="stylesheet" href="/res/agree/css/picker-extend.css"/>
+	    <style>
+	    	*{margin:0;padding:0;-webkit-box-sizing: border-box;box-sizing: border-box; -webkit-touch-callout: none; -webkit-text-size-adjust: none;-webkit-tap-highlight-color:rgba(0,0,0,0);}
+			body{font:14px/1.5 "Microsoft YaHei", Arial, Helvetica, sans-serif;color:#333;-webkit-font-smoothing:antialiased}
+	    	.mainWrap{
+	    		padding: 12px 15px 28px;
+	    	}
+	    	p{
+	    		font-size: 16px;
+	    		line-height: 1.75;
+	    		margin: 10px 0;
+	    	}
+	    	b{font-weight: bold;}
+	    	h1{
+	    		font-size: 17px;
+	    		font-weight: bold;
+	    		line-height: 1.3;
+	    		margin-top: 30px;
+	    	}
+	    	h2{
+	    		font-weight: bold;
+	    		font-size: 16px;
+	    		line-height: 1.75;
+	    		margin-top: 12px;
+	    	}
+	    </style>
+		<script type="text/javascript" src="/res/js/jquery.min.js"></script>
+		<script type="text/javascript" src="/res/agree/js/rem750.js"></script>
+		<script type="text/javascript" src="/res/agree/js/picker-extend.js"></script>
+
+		
+		<script type="text/javascript">
+			var protocol = window.location.protocol;
+			var note_base = 'https://noteyd.chaoxing.com';
+			if(protocol == 'http:'){
+				//note_base = 'http://note.yd.chaoxing.com';
+			}
+			note_rich_url = note_base + '/res/plugin/ueditor4thirdparty/rich.text.util.js?t=' + new Date().getTime();
+			document.write("<script src='"+note_rich_url+"'><\/script>");
+			
+			var link = document.createElement('link');
+			link.type = 'image/x-icon';
+			link.rel = 'shortcut icon';
+			link.href = '/res/ico/favicon_guokeda.ico';
+			document.getElementsByTagName('head')[0].appendChild(link);
+			    
+			var appId = '1000' || '';
+			var configType = 3 || '';
+			var showBack = '' || '';
+			
+			function registerMenu() {
+				if(configType != '1'){
+					return;
+				}
+				//添加撤回
+				if (showBack == 'show') {
+					AppUtils.customMenu({
+						index: 0,
+						height: 50,
+						width: 50,
+						// icon:"https://p.cldisk.com/star3/origin/5179124b0d481269bc4e8caf5d538b92.png?rw=180&rh=75&_fileSize=1690&_orientation=1",
+						menu: '撤回',
+						option: 'popRecall("show")'
+					});
+
+					//点击外链时隐藏定制的菜单
+					//设置富文本插件的链接打开回调（rich.text.common.js中打开新页面前回调RichTextUitl.onLinkOpen，插件部署后生效）
+					if(typeof RichTextUitl != 'undefined'){
+						RichTextUitl.onLinkOpen = function(){
+							if(typeof AppUtils != 'undefined'){
+								AppUtils.customMenu({index: 0, show: 0});
+							}
+						};
+					}
+				}
+			}
+			
+			
+			function popRecall(type){
+				if(type == 'show'){
+					$('.mask').show();
+				}else{
+					$('.mask').hide();
+				}
+			}
+			
+			function toRecall(){
+				jsBridge.postNotification('CLIENT_LOGOUT', {});
+			}
+			function _jsBridgeReady(){
+				registerMenu();
+			}
+			
+		</script>
+	</head>
+	<body class="noSelect">
+		<div id="box">
+			<div class="mask" style="display: none;">
+				<div class="popDiv">
+					<div class="popCenter"><h2>温馨提示</h2>撤回后需要重新同意隐私协议才能正常使用App</div>
+					<div class="Btmdiv">
+						<a href="javascript:toRecall();" class="redColor">确定撤回</a><a href="javascript:popRecall('cancle');" class="cancle">取消</a>
+					</div>
+				</div>
+			</div>
+			
+			<div class="mainWrap richtext"></div>
+			<input type="hidden" id="contentHide" value="&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;wafmbq3s&#034;&gt;超星人脸识别用户协议&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;i6xv25qd&#034;&gt;在您使用超星人脸识别服务（以下简称“本服务”）前，您应当阅读并遵守《超星人脸识别服务协议》（以下简称“本协议”）。请您务必审慎阅读、充分理解各条款内容，特别是免除或者限制责任的条款。限制、免责条款可能以加粗形式提示您注意。&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;8t0lm6n2&#034;&gt;除非您已阅读并接受本协议所有条款，否则您无权使用本服务。您的使用行为即视为您已阅读并同意遵循本协议条款的约束及超星官方网站（www.chaoxing.com）上的相关规范、规则和使用流程。&lt;/p&gt;
+&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;wameoshu&#034;&gt;一、协议的范围&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;ls2uexo0&#034;&gt;1.1协议适用主体范围&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;k1q3utgm&#034;&gt;1.2协议关系及冲突条款&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;vuzs6w1r&#034;&gt;本协议被视为《超星用户协议》与《超星隐私协议》的补充协议，是其不可分割的组成部分，与其构成统一整体。本协议与上述内容存在冲突的，以本协议为准。&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;3n6fjvp2&#034;&gt;本协议内容同时包括本公司可能不断发布的关于本服务的相关协议、业务规则等内容。上述内容一经正式发布，即为本协议不可分割的组成部分，您同样应当遵守。&lt;/p&gt;
+&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;sq392vue&#034;&gt;二、关于本服务&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;h9j6xlua&#034;&gt;2.1系统将通过本地采集的方式采集您的人脸照片，并将信息上传至云端进行相似度比对，人脸信息仅用于确认您账号为本人使用，涉及模块包括章节学习，考试，签到，打卡等&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;62d5pygx&#034;&gt;2.2采集到的人脸信息将在云端服务器进行永久存储，用户在注销账号时系统会删除对应的人脸信息。&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;ypesudcr&#034;&gt;2.3用户可联系单位管理员查看自己的人脸信息，如有异议可通过联系在线客服或发送邮件至客服邮箱等方式联系平台，邮箱：tsk@aichaoxing.com&lt;/p&gt;
+&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;g0bsr3k1&#034;&gt;三、数据信息安全&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;t3hykuis&#034;&gt;3.1 本公司将会采取合理的措施保护您的信息安全。除法律法规规定的情形外，未经您许可本公司不会向第三方平台公开、透露您的信息。本公司对相关信息采用专业加密存储与传输方式，保障您的信息安全;&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;lci1hr2g&#034;&gt;3.2您应当妥善使用和保管本服务账号及密码，并对其账号和密码下进行的行为和发生的事件负责。当您发现本服务账号存在其他账号安全问题时应立即有效通知本公司，要求本公司暂停该账号的服务。本公司有权在合理时间内对您的该等请求采取行动，但对采取行动前您已经遭受的损失不承担任何责任。您在未经本公司同意的情况下不得将本服务账号以赠与、借用、租用、转让或其他方式处分给他人。您应对本服务中的内容自行加以判断，并承担因使用内容而引起的所有风险，包括因对内容的正确性、完整性或实用性的依赖而产生的风险；&lt;/p&gt;
+&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;g23svm6r&#034;&gt;四、争议解决&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;5yf2cnol&#034;&gt;本服务条款受中华人民共和国法律管辖。因本协议的履行发生争议的应通过友好协商解决，协商解决不成的，任何一方可直接向北京市海淀区法院提起诉讼。&lt;/p&gt;
+&lt;h1 style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-size: 17px; color: rgb(51, 51, 51); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;yeonw1s5&#034;&gt;五、附则&lt;/h1&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;12rqy507&#034;&gt;5.1 本协议自发布之日起生效。&lt;/p&gt;
+&lt;p style=&#034;text-size-adjust: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); font-family: &amp;quot;Microsoft YaHei&amp;quot;, Arial, Helvetica, sans-serif;&#034; element-id=&#034;sbkldvtu&#034;&gt;5.2本协议项下所有的通知均可通过重要页面公告、电子邮件等方式进行。该等通知于发送之日视为已送达收件人。&lt;/p&gt;
+&lt;p element-id=&#034;cjtdmkr3&#034;&gt;&lt;br&gt;&lt;/p&gt;">
+		</div>
+	</body>
+	<script>
+		<!-- 加载配置文件 -->
+		RichTextUitl.loadDetailPageProfile(true,true,false,false,true);
+		<!-- 渲染富文本内容 -->
+		var rtf_content = $("#contentHide").val();
+		var appName = '学习通' || '我们';
+		if(appName == '我们'){
+			appName = '学习通';
+		}
+		var unitName = '' || '';
+		var defaultConfig = 'false' || 'false';
+		if(defaultConfig == 'true' && rtf_content != ''){
+			var default_appName = '学习通';
+			var default_unitName = '北京世纪超星信息技术发展有限责任公司';
+			var re1 = new RegExp(default_appName,"g"); //定义正则表达式
+			//第一个参数是要替换掉的内容，第二个参数"g"表示替换全部（global）。
+			if(appName != '学习通'){
+				rtf_content = rtf_content.replace(re1, appName); //第一个参数是正则表达式。
+			}
+			if(unitName != '' && default_unitName != ''){
+				var re2 = new RegExp(default_unitName,"g"); //定义正则表达式
+				//第一个参数是要替换掉的内容，第二个参数"g"表示替换全部（global）。
+				rtf_content = rtf_content.replace(re2, unitName); //第一个参数是正则表达式。
+			}
+			
+			// 未成年链接替换
+			var new_minor_url = location.protocol+"//"+location.host + "/agree/agreement?appId=1000&type=4"
+			if (rtf_content.indexOf("https://homewh.chaoxing.com/html/agree/minor.html") > 0) {
+				rtf_content = rtf_content.replaceAll("https://homewh.chaoxing.com/html/agree/minor.html", new_minor_url);
+			}
+			if (rtf_content.indexOf("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=4") > 0) {
+				rtf_content = rtf_content.replaceAll("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=4", new_minor_url);
+			}
+
+			// 隐私协议替换
+			var new_privacy_url = location.protocol + "//" + location.host + "/agree/agreement?appId=1000&type=1"
+			if (rtf_content.indexOf("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=1") > 0) {
+				rtf_content = rtf_content.replaceAll("http://homewh.chaoxing.com/agree/agreement?appId=1000&amp;type=1", new_privacy_url);
+			}
+			//单位地址替换
+			var new_unit_url = ""
+			if (rtf_content.indexOf("北京市海淀区北京市海淀区上地三街9号金隅嘉华大厦C座710室") > 0 && new_unit_url !== "") {
+				rtf_content = rtf_content.replaceAll("北京市海淀区北京市海淀区上地三街9号金隅嘉华大厦C座710室", new_unit_url);
+			}
+			//邮箱地址替换
+			var new_mail_url = ""
+			if (rtf_content.indexOf("tsk@aichaoxing.com") > 0 && new_mail_url !== "") {
+				rtf_content = rtf_content.replaceAll("tsk@aichaoxing.com", new_mail_url);
+			}
+		}
+	
+		<!-- 富文本内容渲染到页面之前进行的操作-->
+		rtf_content = RichTextUitl.beforeSetRtfContent(rtf_content);
+	
+		$('.mainWrap').html(rtf_content);
+	
+		<!-- 富文本内容渲染到页面之后进行的操作-->
+		RichTextUitl.afterPageRendered($('.mainWrap')[0]);
+		
+		var type = '3' || '';
+		var len='1';
+		
+		var versionArray = []
+		if(type == 1 && len > 0){
+			
+				versionArray.push(20210610); //js中可以使用此标签，将EL表达式中的值push到数组中
+			
+		}
+		
+		var pickerExtend1 = new PickerExtend({
+			trigger: '.blue',
+			title: '选择版本号',
+			flexibleHeight: '45',
+			wheels: [
+				{data:versionArray}
+			],
+			ensureBtnColor: '#0099FF',
+			cancelBtnColor: '#0099FF',
+			titleColor: '#333333',
+			textColor: '#333333',
+			position:0,
+			triggerDisplayData: false,
+			callback(index) {
+				$('#chooseVersion').html(this.curValue[0]);
+				window.location.href = '/agree/agreement?appId=1000&type=1&versionTag='+this.curValue[0]+'#INNER';
+			}
+		});
+	</script>
+</html>
