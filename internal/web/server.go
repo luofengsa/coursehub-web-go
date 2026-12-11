@@ -627,18 +627,48 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 			}
 		}
 		cb("刷课", 0, fmt.Sprintf("%d 门课", len(picked)))
-		total := float64(len(picked))
+		total := float64(maxInt(1, len(picked)))
+		// 课程级并发：读取平台配置的线程数（chaoxing_jobs/zhs_jobs/icve_jobs）。
+		jobs := s.brushJobs(plat)
+		s.log("info", fmt.Sprintf("刷课 %s：%d 门课，%d 线程并发", plat, len(picked), jobs))
+		sem := make(chan struct{}, jobs)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
 		failed := []string{}
+		progress := make([]float64, len(picked)) // 每门课独立进度，避免并发回调串位
 		for i, r := range picked {
 			if cancelled() {
-				return fmt.Errorf("已取消")
+				break
 			}
-			if err := s.BrushFn(plat, acc, []core.CourseRow{r}, func(n string, pct float64, det string) {
-				cb(n, float64(i)*100/total+pct/total, det)
-			}, t); err != nil {
-				s.log("warn", r.Name+" 刷课失败："+err.Error())
-				failed = append(failed, r.Name)
-			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(idx int, row core.CourseRow) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if cancelled() {
+					return
+				}
+				err := s.BrushFn(plat, acc, []core.CourseRow{row}, func(n string, pct float64, det string) {
+					mu.Lock()
+					progress[idx] = pct
+					var sum float64
+					for _, v := range progress {
+						sum += v
+					}
+					mu.Unlock()
+					cb(n, sum/total, det)
+				}, t)
+				if err != nil {
+					mu.Lock()
+					failed = append(failed, row.Name)
+					mu.Unlock()
+					s.log("warn", row.Name+" 刷课失败："+err.Error())
+				}
+			}(i, r)
+		}
+		wg.Wait()
+		if cancelled() {
+			return fmt.Errorf("已取消")
 		}
 		if len(failed) > 0 {
 			return fmt.Errorf("%d 门课刷课失败：%s", len(failed), strings.Join(failed, "、"))
@@ -773,6 +803,32 @@ func (s *Server) clearLogin(d map[string]interface{}) map[string]interface{} {
 	p := filepath.Join(s.profiles.Profile(slug).StateDir(), file)
 	err := os.Remove(p)
 	return core.M("ok", true, "deleted", err == nil)
+}
+
+// brushJobs 按平台读取刷课线程数配置（设置页的值真正生效），钳制到 [1,32]。
+func (s *Server) brushJobs(plat string) int {
+	key := "chaoxing_jobs"
+	switch plat {
+	case "zhs":
+		key = "zhs_jobs"
+	case "icve":
+		key = "icve_jobs"
+	}
+	n := s.config.GetInt("plats", key, 4)
+	if n < 1 {
+		n = 1
+	}
+	if n > 32 {
+		n = 32
+	}
+	return n
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // resolveAccount 空 account 回落到当前档案（对齐 Java resolveSlug）。
