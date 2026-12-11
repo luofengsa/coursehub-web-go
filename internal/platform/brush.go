@@ -76,6 +76,8 @@ func (s *Zhs) playVideo(v VideoInfo, recruitID, courseID, uuid string,
 		played = 0
 	}
 	delta := 0
+	anySuccess := false // 是否至少有一次上报被服务端接受（code==0）
+	consecutiveFail := 0
 	for tick := 0; tick < 3600 && played < end; tick++ {
 		played = minInt(end, played+5)
 		delta += 5
@@ -93,10 +95,15 @@ func (s *Zhs) playVideo(v VideoInfo, recruitID, courseID, uuid string,
 			r, err := s.http.PostForm(zhsSTUDY+"/gateway/t/v1/learning/saveDatabaseIntervalTimeV2", body, zhsHeaders)
 			if err != nil {
 				s.debug("warn", "上报异常 "+err.Error())
+				consecutiveFail++
 				continue
 			}
 			o := core.JObj(core.Parse(r.Body))
 			code := core.JNum(o, "code", -999)
+			// 兼容 code 为字符串/嵌套或响应体直接带 421 文案的情况。
+			if code != 421 && (strings.Contains(r.Body, "\"code\":421") || strings.Contains(r.Body, "该账号无权限") || strings.Contains(r.Body, "无权限!")) {
+				code = 421
+			}
 			if code == -12 {
 				return fmt.Errorf("CAPTCHA:需要验证码")
 			}
@@ -114,16 +121,30 @@ func (s *Zhs) playVideo(v VideoInfo, recruitID, courseID, uuid string,
 			if code == -9 {
 				return fmt.Errorf("学习时长已达上限(-9)")
 			}
+			if code == 421 {
+				return fmt.Errorf("无权限(421)：当前账号对该视频无权限，请确认登录态/课程权限")
+			}
 			if code != 0 {
 				s.debug("warn", fmt.Sprintf("上报 code=%d，重试", code))
+				consecutiveFail++
+				// 连续多次失败（无一次成功）及时止损，避免空转后误报完成。
+				if consecutiveFail >= 3 && !anySuccess {
+					return fmt.Errorf("上报连续失败 %d 次（最近 code=%d）", consecutiveFail, code)
+				}
 				continue
 			}
+			anySuccess = true
+			consecutiveFail = 0
 			delta = 0
 			wp.Reset()
 			wp.Add(played)
 			cb(v.VideoID, float64(idx)*100/float64(maxInt(1, total))+float64(played)/float64(end)*100/float64(maxInt(1, total)),
 				fmt.Sprintf("进度 %d/%ds", played, end))
 		}
+	}
+	// 推到末尾但从未成功上报过 = 刷课失败，不能再回调"完成"。
+	if !anySuccess {
+		return fmt.Errorf("视频 %s 进度已推进但服务端从未确认（可能无权限/请求被拒）", v.VideoID)
 	}
 	cb(v.VideoID, float64(idx+1)*100/float64(maxInt(1, total)), "完成")
 	return nil
@@ -200,23 +221,31 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 			cid = "0"
 		}
 		stopped := false
+		okCount := 0
 		for i, v := range pending {
 			if err := s.playVideo(v, recruitID, cid, uuid, cb, i+1, len(pending)); err != nil {
-				if strings.HasPrefix(err.Error(), "CAPTCHA") {
-					s.debug("err", "需要验证码，停止刷课")
-					cb(row.Name, 100, "需要验证码，已停止")
+				msg := err.Error()
+				// 账号级/全局性错误：验证码、无权限、连续失败 —— 立即停止整门课，不空转刷完所有视频。
+				// 421 可能来自 prelearningNote 的 zhidaoQuery（"API code=421 ..."）或上报层（"无权限(421)"）。
+				if strings.HasPrefix(msg, "CAPTCHA") || strings.Contains(msg, "无权限(421)") ||
+					strings.Contains(msg, "API code=421") || strings.Contains(msg, "该账号无权限") ||
+					strings.Contains(msg, "连续失败") || strings.Contains(msg, "从未确认") {
+					s.debug("err", row.Name+" 停止刷课："+msg)
+					cb(row.Name, 100, "已停止："+msg)
 					failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
 					stopped = true
 					break
 				}
-				s.debug("warn", v.VideoID+"："+err.Error())
+				s.debug("warn", v.VideoID+"："+msg)
 				failures = append(failures, fmt.Errorf("%s %s：%w", row.Name, v.VideoID, err))
+			} else {
+				okCount++
 			}
 		}
 		if stopped {
 			return errors.Join(failures...)
 		}
-		cb(row.Name, 100, fmt.Sprintf("课程完成 %d 个", len(pending)))
+		cb(row.Name, 100, fmt.Sprintf("课程完成 %d 个", okCount))
 	}
 	return errors.Join(failures...)
 }
