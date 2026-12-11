@@ -123,7 +123,7 @@ function stateBadge(v, verified){
     if(st==='ERROR') return '<span class="tag err">错误</span>';
     return '<span class="tag">未登录</span>'; // NONE / FILE / 未知：经探测确认无有效登录
   }
-  if(st==='FILE') return '<span class="tag warn">已登录</span>';
+  if(st==='FILE') return '<span class="tag ok">已登录</span>';
   if(st==='EXPIRED'||st==='ERROR') return '<span class="tag err">已失效</span>';
   return '<span class="tag warn">未登录</span>';
 }
@@ -216,29 +216,42 @@ function openLogin(plat,name,slugArg){
   } else {
     // 学习通：两种登录 tab
     body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="tabQr" onclick="cxTab('qr')">二维码</button><button class="btn sm" id="tabPwd" onclick="cxTab('pwd')">账号密码</button></div>
-      <div id="cxQrBox"><p class="small muted">用学习通 APP 扫一扫</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">点「二维码」开始</p><button class="btn" onclick="startCxQr()">生成二维码</button></div>
+      <div id="cxQrBox"><p class="small muted">用学习通 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
       <div id="cxPwdBox" style="display:none"><input id="cxUser" placeholder="账号" style="width:100%;margin-bottom:8px"><input id="cxPass" type="password" placeholder="密码" style="width:100%;margin-bottom:8px"><button class="btn primary" onclick="doCxPwd()">登录</button></div>`;
   }
   $('lmBody').innerHTML=body;
   window._loginPlat=plat; window._loginSlug=slug;
   if(plat==='zhs') startQr('zhs');
+  else if(plat==='chaoxing') startQr('chaoxing');
 }
 function cxTab(t){
   $('cxQrBox').style.display=t==='qr'?'':'none'; $('cxPwdBox').style.display=t==='pwd'?'':'none';
   $('tabQr').className='btn sm '+(t==='qr'?'primary':''); $('tabPwd').className='btn sm '+(t==='pwd'?'primary':'');
+  if(t==='qr'){ const img=$('lmQr'); if(img && !img.src) startQr('chaoxing'); }
+}
+// 二维码失效时显示「重新生成」按钮（点击后重新走 /api/qrlogin/start）。
+function showQrRetry(plat, msg){
+  const m=$('lmMsg'); if(!m) return;
+  m.innerHTML=esc(msg||'二维码已失效')+' <button class="btn sm" style="margin-left:8px" onclick="startQr(\''+plat+'\')">重新生成</button>';
+  const img=$('lmQr'); if(img){ img.src=''; img.style.opacity='.35'; }
 }
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
-  if(!d.id){ toast('二维码生成失败'); return; }
-  if(d.qr) $('lmQr').src='data:image/png;base64,'+d.qr;
+  if(!d.id){ showQrRetry(plat,'二维码生成失败'); return; }
+  if(d.qr){ const img=$('lmQr'); if(img){ img.src='data:image/png;base64,'+d.qr; img.style.opacity='1'; } }
+  const lm=$('lmMsg'); if(lm) lm.textContent='正在生成二维码…';
   if(window._qrTimer) clearInterval(window._qrTimer);
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
-    $('lmMsg').textContent=st.message||st.state;
-    if(st.qr && !$('lmQr').src) $('lmQr').src='data:image/png;base64,'+st.qr;
+    if(st.qr){ const img=$('lmQr'); if(img && (!img.src||img.style.opacity==='.35')){ img.src='data:image/png;base64,'+st.qr; img.style.opacity='1'; } }
     if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refresh();},800); }
     else if(st.state==='need2fa'){ clearInterval(window._qrTimer); toast('需要双因子二次校验'); if(st.twoFactorUrl) window.open(st.twoFactorUrl,'_blank'); }
-    else if(st.state==='failed'||st.state==='expired'){ clearInterval(window._qrTimer); toast(st.message); }
+    else if(st.state==='failed'||st.state==='expired'){
+      clearInterval(window._qrTimer);
+      showQrRetry(plat, st.message||'二维码已过期');
+    } else {
+      const m=$('lmMsg'); if(m) m.textContent=st.message||st.state;
+    }
   },1200);
 }
 function startCxQr(){ startQr('chaoxing'); }

@@ -35,6 +35,10 @@ var ConfigFields = [][]string{
 	{"ai_answer", "endpoint", "AI接口地址", "str", "bank"},
 	{"ai_answer", "key", "AI密钥", "str", "bank"},
 	{"ai_answer", "model", "AI模型", "str", "bank"},
+	{"ai_answer", "backup_providers", "备用服务商JSON", "str", "bank"},
+	{"ai_answer", "batch", "批量题数(1=逐题)", "int", "bank"},
+	{"ai_answer", "min_interval", "最小间隔(秒)", "int", "bank"},
+	{"ai_answer", "query_delay", "单题延迟(秒)", "int", "bank"},
 	{"captcha", "enabled", "验证码自动通关", "bool", "bank"},
 	{"captcha", "ocr_url", "OCR服务地址", "str", "bank"},
 }
@@ -45,6 +49,7 @@ var defaults = map[string]string{
 	"plats.chaoxing_jobs": "8", "plats.chaoxing_speed": "1.0", "homework.threshold": "1",
 	"question_bank.enabled": "true", "question_bank.token": "", "question_bank.url": "https://tk.enncy.cn/query",
 	"ai_answer.enabled": "false", "ai_answer.endpoint": "", "ai_answer.key": "", "ai_answer.model": "",
+	"ai_answer.backup_providers": "", "ai_answer.batch": "5", "ai_answer.min_interval": "3", "ai_answer.query_delay": "0",
 	"captcha.enabled": "false", "captcha.ocr_url": "http://127.0.0.1:8899",
 }
 
