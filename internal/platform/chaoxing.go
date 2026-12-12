@@ -199,7 +199,8 @@ var (
 	reQTitleBlock = regexp.MustCompile(`(?s)<div\b[^>]*class="[^"]*font-cxsecret[^"]*"[^>]*>(.*?)</div>`)
 	reQTitle      = regexp.MustCompile(`(?s)class="[^"]*Zy_TItle[^"]*"[^>]*>(.*?)</`)
 	reQUl         = regexp.MustCompile(`(?s)<ul\b[^>]*>.*?</ul>`)
-	reQLi         = regexp.MustCompile(`(?s)<li\b[^>]*(?:aria-label="([^"]*)")?[^>]*>(.*?)</li>`)
+	reQLi         = regexp.MustCompile(`(?s)<li\b[^>]*aria-label=["']([^"']*)["'][^>]*>(.*?)</li>`)
+	reQLiText     = regexp.MustCompile(`(?s)<li\b[^>]*>(.*?)</li>`)
 )
 
 // attr 从 HTML 标签里取属性值（兼容属性顺序）。
@@ -1489,6 +1490,79 @@ func (s *Chaoxing) studyWork(job cxJob, course courseInfo, ji cxJobInfo) StudyRe
 	return resError
 }
 
+// cxQuestion 章节检测题目（对齐 xuexitongplus/decode.decode_questions_info）。
+type cxQuestion struct {
+	ID, Code, Title string
+	Opts            []string
+}
+
+// parseCxQuestions 解析 api/work 答题页：返回表单字段、题目列表、是否无需作答。
+// 对齐 xuexitongplus/decode.py:513-612（div.singleQuesId + TiMu[data] + Zy_TItle + ul li + 字体解码）。
+func parseCxQuestions(page string) (url.Values, []cxQuestion, bool) {
+	form := url.Values{}
+	for _, tag := range reNamedInput.FindAllString(page, -1) {
+		n := attrOf(tag, "name")
+		if n == "" || strings.Contains(n, "answer") {
+			continue
+		}
+		form.Set(n, attrOf(tag, "value"))
+	}
+	noNeed := strings.Contains(page, "教师未创建完成") || strings.Contains(page, "已批阅")
+	decoder := NewFontDecoder(page)
+	questions := []cxQuestion{}
+	starts := reQBlockStart.FindAllStringSubmatchIndex(page, -1)
+	for i, loc := range starts {
+		qid := page[loc[2]:loc[3]]
+		end := len(page)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		seg := page[loc[1]:end]
+		code := ""
+		if m := reQTiMu.FindStringSubmatch(seg); len(m) >= 2 {
+			code = m[1]
+		}
+		title := ""
+		if m := reQTitleBlock.FindStringSubmatch(seg); len(m) > 1 {
+			title = cleanText(m[1])
+		}
+		if decoder.Available() {
+			title = decoder.Decode(title)
+		}
+		opts := []string{}
+		if ul := reQUl.FindString(seg); ul != "" {
+			// 优先 aria-label（含完整选项文本），无则取 li 文本（对齐 XXT _extract_choices）。
+			labeled := reQLi.FindAllStringSubmatch(ul, -1)
+			if len(labeled) > 0 {
+				for _, om := range labeled {
+					o := strings.TrimSpace(om[1])
+					if decoder.Available() {
+						o = decoder.Decode(o)
+					}
+					o = strings.TrimSuffix(o, "选择")
+					if o != "" {
+						opts = append(opts, o)
+					}
+				}
+			} else {
+				for _, om := range reQLiText.FindAllStringSubmatch(ul, -1) {
+					o := cleanText(om[1])
+					if decoder.Available() {
+						o = decoder.Decode(o)
+					}
+					o = strings.TrimSuffix(strings.TrimSpace(o), "选择")
+					if o != "" {
+						opts = append(opts, o)
+					}
+				}
+			}
+		}
+		sort.Strings(opts) // 对齐 XXT：选项排序
+		questions = append(questions, cxQuestion{ID: qid, Code: code, Title: title, Opts: opts})
+	}
+	return form, questions, noNeed
+}
+
 // submitCxWorkByBank 学习通章节检测完整答题链（对齐 Java WorkAnswerService.answer / 协议 KB·新 8）。
 // 取题：GET /mooc-ans/api/work（api=1, workId 去 work- 前缀, jobid, ktoken, cpi, enc…）
 // → HTML DOM（div.singleQuesId + 字体反混淆）→ 题库/手动/AI 查答案
@@ -1532,63 +1606,9 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 		log.Printf("[chaoxing] 章节检测取题被服务端拒绝（403/门禁），当前账号环境无法作答：%s", job.Name)
 		return false
 	}
-	if strings.Contains(page, "教师未创建完成") || strings.Contains(page, "已批阅") {
-		return true // 服务端说无需作答
-	}
-	// 从答题页 form 提取原样隐藏字段（排除答案）。
-	form := url.Values{}
-	for _, tag := range reNamedInput.FindAllString(page, -1) {
-		n := attrOf(tag, "name")
-		if n == "" || strings.Contains(n, "answer") {
-			continue
-		}
-		form.Set(n, attrOf(tag, "value"))
-	}
-	// 解析题目：div.singleQuesId[data=qid] + div.TiMu[data=题型] + div.Zy_TItle 题干 + ul li 选项。
-	decoder := NewFontDecoder(page)
-	type cwq struct {
-		id, code, title string
-		opts            []string
-	}
-	questions := []cwq{}
-	// Go regexp 无 lookahead：用起点切块。
-	starts := reQBlockStart.FindAllStringSubmatchIndex(page, -1)
-	for i, loc := range starts {
-		qid := page[loc[2]:loc[3]]
-		end := len(page)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
-		}
-		seg := page[loc[1]:end]
-		code := ""
-		if m := reQTiMu.FindStringSubmatch(seg); len(m) >= 2 {
-			code = m[1]
-		}
-		title := ""
-		// Zy_TItle 是外层 div，题干在内层；取整块文本（含 font-cxsecret 乱码），再字体解码。
-		if m := reQTitleBlock.FindStringSubmatch(seg); len(m) > 1 {
-			title = cleanText(m[1])
-		}
-		if decoder.Available() {
-			title = decoder.Decode(title)
-		}
-		opts := []string{}
-		if ul := reQUl.FindString(seg); ul != "" {
-			for _, om := range reQLi.FindAllStringSubmatch(ul, -1) {
-				o := om[1]
-				if o == "" {
-					o = cleanText(om[2])
-				}
-				if decoder.Available() {
-					o = decoder.Decode(o)
-				}
-				o = strings.TrimSuffix(strings.TrimSpace(o), "选择")
-				if o != "" {
-					opts = append(opts, o)
-				}
-			}
-		}
-		questions = append(questions, cwq{qid, code, title, opts})
+	form, questions, noNeed := parseCxQuestions(page)
+	if noNeed {
+		return true // 教师未创建/已批阅 = 服务端说无需作答
 	}
 	if os.Getenv("CX_WORK_DEBUG") == "1" {
 		log.Printf("[chaoxing] api/work debug questions=%d hasSingleQuesId=%v hasTiMu=%v hasForm=%v",
@@ -1614,16 +1634,16 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	}
 	raw := make([]string, len(questions))
 	for i, q := range questions {
-		raw[i] = BankQuery(q.title, qtype(q.code), "")
+		raw[i] = BankQuery(q.Title, qtype(q.Code), "")
 		if raw[i] == "" && s.manual != nil {
-			raw[i] = s.manual.Get(q.title)
+			raw[i] = s.manual.Get(q.Title)
 		}
 	}
 	if s.ai != nil && s.ai.Available() {
 		miss, idx := []AiQuestion{}, []int{}
 		for i, a := range raw {
 			if a == "" {
-				miss = append(miss, AiQuestion{Type: questions[i].code, Title: questions[i].title, Options: questions[i].opts})
+				miss = append(miss, AiQuestion{Type: questions[i].Code, Title: questions[i].Title, Options: questions[i].Opts})
 				idx = append(idx, i)
 			}
 		}
@@ -1639,24 +1659,24 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	if s.preview != nil {
 		pq := []map[string]interface{}{}
 		for i, q := range questions {
-			pq = append(pq, core.M("title", q.title, "answer", raw[i]))
+			pq = append(pq, core.M("title", q.Title, "answer", raw[i]))
 		}
 		s.preview(core.M("title", job.Name, "total", len(questions), "questions", pq, "phase", "已填答案"))
 	}
 	ids := []string{}
 	for i, q := range questions {
-		ans := normalizeWorkAnswer(q.code, raw[i])
+		ans := normalizeWorkAnswer(q.Code, raw[i])
 		if ans == "" {
 			// 题型兜底：判断题(3)用 true（选项 data=true），其它用选项字母 A。
-			if q.code == "3" {
+			if q.Code == "3" {
 				ans = "true"
 			} else {
 				ans = "A"
 			}
 		}
-		form.Set("answer"+q.id, ans)
-		form.Set("answertype"+q.id, q.code)
-		ids = append(ids, q.id)
+		form.Set("answer"+q.ID, ans)
+		form.Set("answertype"+q.ID, q.Code)
+		ids = append(ids, q.ID)
 	}
 	form.Set("answerwqbid", strings.Join(ids, ",")+",")
 	form.Set("pyFlag", "") // 提交

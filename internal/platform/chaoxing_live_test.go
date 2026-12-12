@@ -26,7 +26,11 @@ func TestLiveBrushChaoxing(t *testing.T) {
 		t.Skip("设置 CX_BRUSH_LIVE=1 启用真实刷课测试")
 	}
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	if _, err := os.Stat(filepath.Join(stateDir, "chaoxing_cookies.txt")); err != nil {
 		t.Fatalf("缺少登录 cookie：%s", stateDir)
 	}

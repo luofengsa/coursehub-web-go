@@ -17,7 +17,11 @@ func TestLiveSubmitPendingHomework(t *testing.T) {
 		t.Skip("设置 CX_BRUSH_LIVE=1 且 CX_HW_SUBMIT_ALL=1 才会真实提交作业")
 	}
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	s := NewChaoxing(stateDir)
 	cfg := core.NewConfig(filepath.Join(root, "..", "..", "web-data", "config.ini"))
 	ai := NewAiAnswerClient(cfg, func(l, m string) { fmt.Printf("[AI] %s %s\n", l, m) })
