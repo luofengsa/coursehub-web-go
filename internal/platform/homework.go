@@ -213,6 +213,25 @@ func bankQuery(title string, qtype int, token, stateDir, root string) string {
 		bankStore.Unlock()
 		return v
 	}
+	// 兼容 XueXiTong-Plus/chaoxing 的纯题干缓存（key 无题型前缀）。
+	if v, ok := bank.cache[title]; ok {
+		bankStore.Unlock()
+		return v
+	}
+	// 双向兼容题型前缀：题干带【单选题】而缓存不带（或反之）。
+	plain := bankNormTitle(title)
+	if plain != title {
+		if v, ok := bank.cache[plain]; ok {
+			bankStore.Unlock()
+			return v
+		}
+	}
+	for prefix := range bankTypePrefixes {
+		if v, ok := bank.cache[prefix+plain]; ok {
+			bankStore.Unlock()
+			return v
+		}
+	}
 	// per-key singleflight：同一题目并发查询只发一次付费请求。
 	flightKey := cacheKey + "\x00" + key
 	if ch, ok := bankStore.inflight[flightKey]; ok {
@@ -256,6 +275,27 @@ type questionBank struct {
 }
 
 var bankTypes = map[int]string{1: "single", 2: "multiple", 3: "completion", 14: "judgement"}
+
+// bankTypePrefixes：题干常见题型前缀（chaoxing cache.json 的 key 带此前缀）。
+var bankTypePrefixes = map[string]bool{
+	"【单选题】": true, "【多选题】": true, "【判断题】": true, "【填空题】": true,
+	"【简答题】": true, "【问答题】": true, "【不定项选择题】": true,
+}
+
+// bankNormTitle 去题型前缀 + 去序号/分数后缀（对齐 XueXiTong-Plus/answer.py:337-341）。
+func bankNormTitle(s string) string {
+	s = strings.TrimSpace(s)
+	for prefix := range bankTypePrefixes {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			break
+		}
+	}
+	// 只去题号（"1. " / "1、"），不去掉题干本身开头的年份数字（如 "1937年..."）。
+	s = regexp.MustCompile(`^\d+\s*[\.、]\s*`).ReplaceAllString(s, "")
+	s = regexp.MustCompile(`（\d+(\.\d+)?分）$`).ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
 
 func (b *questionBank) paths() []string {
 	paths := []string{}
