@@ -130,6 +130,8 @@ type cxJob struct {
 	EnableFastForward     string // enableFastForward
 	EnableSwitchWindow    string // enableSwitchWindow
 	VideoEnc              string // videoEnc（getvideohotdata 用）
+	CardNum               string // cards 卡片序号 num（_confirm_end 只读复查用）
+	KnowledgeID           string // 章节 knowledgeid（_confirm_end 只读复查用）
 }
 
 // StudyResult 对齐 chaoxing 的结果枚举。
@@ -918,9 +920,60 @@ func (s *Chaoxing) getJobs(courseID, clazzID, cpi, pointID string) ([]cxJob, cxJ
 			info.NotOpen = false
 			info.Archived = info.Archived || prevArchived
 		}
+		for j := range jobs {
+			if jobs[j].CardNum == "" {
+				jobs[j].CardNum = num
+			}
+			if jobs[j].KnowledgeID == "" {
+				jobs[j].KnowledgeID = pointID
+			}
+		}
 		out = append(out, jobs...)
 	}
 	return out, info
+}
+
+// confirmEnd 到结尾后确认完成（对齐 XueXiTong-Plus/_confirm_end）：
+// 3/6/12s 各只读查一次卡片，再补报一次结尾，等 5s 再查一次。
+// 绝不连续多次上报 isdrag=4 —— 那是触发验证码的主因。
+func (s *Chaoxing) confirmEnd(job cxJob, course courseInfo, dtoken string, duration int64,
+	mediaType string, h map[string]string) bool {
+	for _, wait := range []int{3, 6, 12} {
+		if s.cancelled() {
+			return false
+		}
+		time.Sleep(time.Duration(wait) * time.Second)
+		if s.cardPassed(course, job) {
+			return true
+		}
+	}
+	// 最后补报一次结尾（>=21s 后），而非反复上报。
+	passed, _ := s.videoProgressLog(job, course, dtoken, duration, duration, mediaType, h, 4)
+	if !passed {
+		time.Sleep(5 * time.Second)
+		return s.cardPassed(course, job)
+	}
+	return true
+}
+
+// cardPassed 只读查任务点卡片是否显示已完成（对齐 XueXiTong-Plus/_card_state）。
+// 结尾确认时优先用它，避免重复上报 isdrag=4 触发验证码。
+func (s *Chaoxing) cardPassed(course courseInfo, job cxJob) bool {
+	if job.CardNum == "" || job.KnowledgeID == "" {
+		return false
+	}
+	r, err := s.http.Get(cardsPageURL(course.ClazzID, course.CourseID, job.KnowledgeID, course.CPI, job.CardNum), nil)
+	if err != nil || !r.OK() {
+		return false
+	}
+	mArg := extractMArg(r.Body)
+	for _, o := range core.JArr(mArg["attachments"]) {
+		m := core.JObj(o)
+		if core.JStr(m, "jobid") == job.JobID || core.JStr(m, "objectid") == job.ObjectID {
+			return core.JBool(m["isPassed"])
+		}
+	}
+	return false
 }
 
 // cxClipTime 对齐官方 MoocPlayer：clipTime = (startTime||'0') + '_' + (endTime||duration)。
@@ -1214,18 +1267,25 @@ func (s *Chaoxing) studyVideo(job cxJob, course courseInfo, speed float64, media
 	if state != 200 && state != 403 {
 		return resError
 	}
-	// 平台记录已到结尾但未确认：先报一次结尾 isdrag=4，仍不行则从头重看（XXT 1303-1312）
+	// 平台记录已到结尾但未确认：先只读查卡片，不行再报一次 isdrag=4（XXT 1294-1302）。
 	if playTime >= duration-5 {
-		passed, _ = s.videoProgressLog(job, course, dtoken, duration, duration, mediaType, h, 4)
+		passed = s.cardPassed(course, job)
+		if !passed {
+			passed, _ = s.videoProgressLog(job, course, dtoken, duration, duration, mediaType, h, 4)
+		}
 		if passed {
 			return resSuccess
 		}
+		// 已到结尾仍不确认：反复报"看完了"不会被接受，从头重看并补报 0 进度（XXT 1303-1313）。
 		playTime = 0
+		passed, _ = s.videoProgressLog(job, course, dtoken, duration, 0, mediaType, h, 3)
 		lastIter = time.Now()
+		if passed {
+			return resSuccess
+		}
 	}
 	lastLogTime = playTime
 
-	endConfirmTries := 0
 	for !passed {
 		if s.cancelled() {
 			return resForbidden // 任务已取消，尽快退出长视频循环
@@ -1258,12 +1318,12 @@ func (s *Chaoxing) studyVideo(job cxJob, course courseInfo, speed float64, media
 				return resError
 			}
 			if !passed && atEnd {
-				endConfirmTries++
-				if endConfirmTries >= 3 {
-					return resError // 到结尾平台仍未确认，留给补漏
+				// 参考语义：到结尾未确认=待确认（SUCCESS，补漏时再看），不判失败、不连续上报 isdrag=4。
+				if s.confirmEnd(job, course, dtoken, duration, mediaType, h) {
+					passed = true
+					break
 				}
-			} else if !atEnd {
-				endConfirmTries = 0
+				return resSuccess // 任务待确认：整章继续，末尾补漏会再看
 			}
 			waitTime = int64(30 + rand.Intn(61))
 			lastLogTime = playTime
@@ -1435,9 +1495,10 @@ func (s *Chaoxing) studyWork(job cxJob, course courseInfo, ji cxJobInfo) StudyRe
 // → POST /mooc-ans/work/addStudentWorkNew（原样表单字段 + answer<id> + pyFlag）。
 // 端点被封（403/无权限）时明确报错，不回退"假装完成"，避免误导。
 func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo) bool {
-	wid := strings.TrimPrefix(job.WorkID, "work-")
-	if wid == "" || wid == job.WorkID {
-		wid = strings.TrimPrefix(job.JobID, "work-")
+	// 权威参考始终以 jobid 去 work- 前缀作为 workId；workid 仅兜底（两者可能不同）。
+	wid := strings.TrimPrefix(job.JobID, "work-")
+	if wid == "" {
+		wid = strings.TrimPrefix(job.WorkID, "work-")
 	}
 	if wid == "" {
 		return false
@@ -1644,22 +1705,32 @@ func normalizeWorkAnswer(code, ans string) string {
 	}
 	if code == "3" {
 		low := strings.ToLower(strings.TrimSpace(a))
-		// 先判否定（"错误"比"正确"更具体，避免"正确答案是错误"被前缀误判）。
-		if strings.Contains(low, "错误") || strings.Contains(low, "false") || low == "错" || low == "否" {
-			return "false"
+		// 词表对齐 XueXiTong-Plus/answer.py:561-586（含 √/×、t/f、1/0、yes/no）。
+		// 先判否定（"错误/不正确"比"正确"更具体，避免"正确答案是错误"被前缀误判）。
+		falseWords := []string{"false", "错", "错误", "不正确", "不对", "否", "no", "n", "f", "0", "×"}
+		trueWords := []string{"true", "对", "正确", "是", "yes", "y", "t", "1", "√"}
+		for _, w := range falseWords {
+			if low == w || strings.Contains(low, w) {
+				return "false"
+			}
 		}
-		if strings.Contains(low, "正确") || strings.Contains(low, "true") || low == "对" || low == "是" {
-			return "true"
+		for _, w := range trueWords {
+			if low == w || strings.Contains(low, w) {
+				return "true"
+			}
 		}
 		return "" // 判断题无法识别 → 交给兜底
 	}
 	if code == "0" || code == "1" {
-		// 提取字母答案（支持 "A"、"选A"、"答案：A,B"）。
-		up := strings.ToUpper(a)
-		for _, c := range up {
+		// 提取字母答案并排序去重（多选必须有序无重复，XXT 明确要求）。
+		letters := []rune{}
+		for _, c := range strings.ToUpper(a) {
 			if c >= 'A' && c <= 'Z' {
-				return string(c) // 单选取第一个字母；多选场景较少，取首个
+				letters = append(letters, c)
 			}
+		}
+		if len(letters) > 0 {
+			return normalizeLetters(string(letters))
 		}
 	}
 	return a
@@ -1991,6 +2062,10 @@ func LoginPassword(slug, user, pass, stateDir string) (bool, string) {
 		"&refer=https%3A%2F%2Fi.chaoxing.com&t=true&forbidotherlogin=0" +
 		"&validate=&doubleFactorLogin=0&independentId=0"
 	h := core.NewHttp()
+	// 登录也需带官方浏览器指纹头（sec-ch-*），与刷课 client 一致，避免风控。
+	for k, v := range cxBrowserHeaders {
+		h.SetDefaultHeader(k, v)
+	}
 	r, err := h.PostForm(passHost+"/fanyalogin", body, map[string]string{
 		"Referer": passHost + "/login?fid=-1&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com",
 	})
@@ -2317,13 +2392,30 @@ func runCXQR(s *CxQRSession) {
 		return
 	}
 
-	for i := 0; i < 50; i++ {
+	// refreshQR 调官方 /refreshQRCode 取新 uuid/enc 并重画二维码（type=2/7 用）。
+	refreshQR := func() bool {
+		rr, err := h.PostForm(passHost+"/refreshQRCode", "", nil)
+		if err == nil {
+			ro := core.JObj(core.Parse(rr.Body))
+			nu, ne := core.JStr(ro, "uuid"), core.JStr(ro, "enc")
+			if nu != "" {
+				uuid, encVal = nu, ne
+			}
+		}
+		if uuid == "" || encVal == "" {
+			return newPage()
+		}
+		return fetchQR(h, s, uuid) == nil
+	}
+
+	for i := 0; i < 50; {
 		// 会话被清理/终态时及时退出，不再继续轮询。
 		select {
 		case <-s.Done():
 			return
 		case <-time.After(3 * time.Second):
 		}
+		i++ // 每次轮询计数（刷新二维码时归零）
 		form := "enc=" + url.QueryEscape(encVal) + "&uuid=" + url.QueryEscape(uuid) +
 			"&doubleFactorLogin=0&forbidotherlogin=0"
 		r, err := h.PostForm(passHost+"/getauthstatus/v2", form,
@@ -2344,6 +2436,19 @@ func runCXQR(s *CxQRSession) {
 				s.set2FA(tf2)
 				s.set("need2fa", "需要双因子二次校验", "")
 				return // 等前端引导用户走双因子页，不落 cookie
+			}
+			// 官方成功后会跳 data.url 完成票据兑换/落地，先访问一次再存 cookie。
+			dataURL := core.JStr(root, "url")
+			if dataURL == "" {
+				dataURL = core.JStr(d, "url")
+			}
+			if dataURL != "" {
+				if strings.HasPrefix(dataURL, "/") {
+					dataURL = passHost + dataURL
+				}
+				if strings.HasPrefix(dataURL, "http") {
+					_, _ = h.Get(dataURL, nil) // 忽略跳转页内容，只为让服务端种完整会话 cookie
+				}
 			}
 			if err := saveCookiesFor(slug, stateDir, h); err != nil {
 				s.set("failed", "cookie 保存失败："+err.Error(), "")
@@ -2374,6 +2479,7 @@ func runCXQR(s *CxQRSession) {
 				return
 			}
 		case 7:
+			// 官方：提示 mes 后调 refreshQRCode 取新码（不是重拉 login 页）。
 			msg := core.JStr(d, "mes")
 			if msg == "" {
 				msg = core.JStr(root, "mes")
@@ -2381,29 +2487,19 @@ func runCXQR(s *CxQRSession) {
 			if msg == "" {
 				msg = "扫码出错，正在刷新二维码"
 			}
-			if !newPageWithState("waiting", msg) {
+			if !refreshQR() {
 				s.set("failed", "刷新二维码失败", "")
 				return
 			}
+			i = 0 // 官方刷新后重置轮询计数
+			s.set("waiting", msg, "")
 		case 2:
-			rr, err := h.PostForm(passHost+"/refreshQRCode", "", nil)
-			if err != nil {
-				continue
-			}
-			ro := core.JObj(core.Parse(rr.Body))
-			nu, ne := core.JStr(ro, "uuid"), core.JStr(ro, "enc")
-			if nu == "" {
-				if !newPage() {
-					s.set("expired", "二维码失效", "")
-					return
-				}
-			} else {
-				uuid, encVal = nu, ne
-			}
-			if err := fetchQR(h, s, uuid); err != nil {
-				s.set("failed", err.Error(), "")
+			// 官方：停表+c=0+refreshQRCode。
+			if !refreshQR() {
+				s.set("expired", "二维码失效", "")
 				return
 			}
+			i = 0
 			s.set("waiting", "已刷新二维码", "")
 		}
 	}

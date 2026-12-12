@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"coursehub/internal/core"
@@ -47,6 +48,14 @@ func attrOf(tag, name string) string {
 //	  <div role="radio" aria-label='A 选项内容' qid="<qid>" qtype="0">…</div>
 func parseHwQuestions(page string) []hwQ {
 	out := []hwQ{}
+	// 课程作业题面/选项可能用 cxSecret 加密字体渲染，需先建解码器（对齐 XueXiTong-Plus/homework.py）。
+	decoder := NewFontDecoder(page)
+	decode := func(s string) string {
+		if decoder.Available() {
+			return decoder.Decode(s)
+		}
+		return s
+	}
 	starts := reQuestionStart.FindAllStringSubmatchIndex(page, -1)
 	for i, loc := range starts {
 		qid := page[loc[2]:loc[3]]
@@ -66,7 +75,7 @@ func parseHwQuestions(page string) []hwQ {
 			t = html.UnescapeString(t)
 			// 形如 "1.(单选题,5分)题干文字"，去掉开头的序号与括号说明。
 			t = reLeadMeta.ReplaceAllString(t, "")
-			title = strings.TrimSpace(t)
+			title = strings.TrimSpace(decode(t))
 		}
 		if title == "" {
 			title = "题目" + qid
@@ -74,7 +83,7 @@ func parseHwQuestions(page string) []hwQ {
 		// 选项：aria-label='A 感知智能选择' → "A 感知智能选择"
 		opts := []string{}
 		for _, om := range reOptionLabel.FindAllStringSubmatch(body, -1) {
-			o := strings.TrimSpace(om[1])
+			o := strings.TrimSpace(decode(om[1]))
 			if o != "" {
 				opts = append(opts, o)
 			}
@@ -243,6 +252,48 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 	return "failed", fmt.Errorf("提交未被接受：%s", shortStr(resp.Body, 100))
 }
 
+// optionLetter 把选项文本反查为字母（选项形如 "A 感知智能选择"）。
+func optionLetter(opts []string, text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	for _, o := range opts {
+		label := strings.TrimSpace(o)
+		letter := ""
+		if len(label) > 0 && label[0] >= 'A' && label[0] <= 'Z' {
+			letter = string(label[0])
+			label = strings.TrimSpace(label[1:])
+		}
+		if label != "" && (strings.EqualFold(text, label) || strings.Contains(label, text) || strings.Contains(text, label)) {
+			if letter != "" {
+				return letter
+			}
+			// 无字母前缀时按序号 A/B/C…
+			for i, x := range opts {
+				if x == o && i < 26 {
+					return string(rune('A' + i))
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// normalizeLetters 选择题字母列表：大写、排序、去重（multiple 必须有序无重复）。
+func normalizeLetters(s string) string {
+	seen := map[rune]bool{}
+	out := []rune{}
+	for _, c := range strings.ToUpper(s) {
+		if c >= 'A' && c <= 'Z' && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return string(out)
+}
+
 // normalizeHwAnswer 把题库/AI 返回的答案归一为该题型的服务端取值。
 // 选择题（0/1）服务端要选项字母（实测 A/B/C/D），填空/判断/简答保留文本。
 func normalizeHwAnswer(q hwQ, ans string) string {
@@ -261,21 +312,30 @@ func normalizeHwAnswer(q hwQ, ans string) string {
 		return normalizeWorkAnswer("3", a)
 	}
 	if q.code == "0" || q.code == "1" {
-		// 已是大写/小写字母（可能多选 "A,B"）直接返回。
+		// 已是大写/小写字母（可能多选 "A,B"）直接返回；多选需排序去重（XXT 明确要求否则提交失败）。
 		if reAnswerLetters.MatchString(a) {
-			return strings.ToUpper(a)
+			return normalizeLetters(a)
 		}
-		// 否则按选项文本/序号反查字母。
-		for _, o := range q.opts {
-			label := strings.TrimSpace(o)
-			letter := ""
-			if len(label) > 0 && (label[0] >= 'A' && label[0] <= 'Z') {
-				letter = string(label[0])
-				label = strings.TrimSpace(label[1:])
+		// 多选题：AI 可能返回多个选项文本（逗号/换行/空格分隔），逐个反查字母。
+		if q.code == "1" {
+			parts := strings.FieldsFunc(a, func(r rune) bool {
+				return r == ',' || r == '，' || r == '\n' || r == '、' || r == ' ' || r == ';'
+			})
+			if len(parts) > 1 {
+				letters := []string{}
+				for _, part := range parts {
+					if l := optionLetter(q.opts, strings.TrimSpace(part)); l != "" {
+						letters = append(letters, l)
+					}
+				}
+				if len(letters) > 0 {
+					return normalizeLetters(strings.Join(letters, ","))
+				}
 			}
-			if label != "" && (strings.EqualFold(a, label) || strings.Contains(label, a) || strings.Contains(a, label)) {
-				return letter
-			}
+		}
+		// 单选/兜底：按选项文本反查字母。
+		if l := optionLetter(q.opts, a); l != "" {
+			return l
 		}
 	}
 	return a
