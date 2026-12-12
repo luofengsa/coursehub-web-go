@@ -128,6 +128,12 @@ function renderProgCard(items){
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
 let PLAT_STATUS=[];  // 验证结果缓存：每项 {slug,name,zhs,icve,chaoxing}
+let CX_NICKNAMES={}; // slug -> 学习通账号昵称
+async function loadNicknames(){
+  for(const a of ACCOUNTS){
+    try{ const d=await api('/api/login/nickname?slug='+encodeURIComponent(a.slug)); CX_NICKNAMES[a.slug]=d.nickname||''; }catch(e){}
+  }
+}
 const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
 // 统一登录态判定：验证接口返回 VALID/EXPIRED/NONE 字符串；账号列表返回 bool（文件存在）。
 // 任何不在白名单里的值（含 true、"true"、undefined）都不应被当成 VALID。
@@ -136,17 +142,16 @@ function normState(v){
   if(v===true||v===1||v==='1'||v==='true') return 'FILE';
   return 'NONE';
 }
-// 卡片徽标：verified=true 用三态文案，否则只按文件存在显示"已登录/未登录"。
+// 卡片徽标：真实三态字符串（VALID/EXPIRED/NONE/ERROR）永远优先，与 Java 版一致。
+// /api/accounts 经登录态扫描器叠加后本身就是三态字符串，不能再按 bool 误判为"未登录"。
 function stateBadge(v, verified){
   const st=normState(v);
-  if(verified){
-    if(st==='VALID') return '<span class="tag ok">有效</span>';
-    if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
-    if(st==='ERROR') return '<span class="tag err">错误</span>';
-    return '<span class="tag">未登录</span>'; // NONE / FILE / 未知：经探测确认无有效登录
-  }
+  if(st==='VALID') return '<span class="tag ok">有效</span>';
+  if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
+  if(st==='ERROR') return '<span class="tag err">错误</span>';
+  if(st==='NONE') return '<span class="tag warn">未登录</span>';
+  // 仅当值就是文件态 bool（旧数据、无三态）时才走这里。
   if(st==='FILE') return '<span class="tag ok">已登录</span>';
-  if(st==='EXPIRED'||st==='ERROR') return '<span class="tag err">已失效</span>';
   return '<span class="tag warn">未登录</span>';
 }
 async function pagePlatforms(){
@@ -164,6 +169,7 @@ async function pagePlatforms(){
     <div class="desc" style="margin-top:6px">每个账号独立保存三个平台的登录态。卡片显示状态，点平台「登录」进行扫码或导入。</div></div>
     <div id="platCards" class="grid g2"></div>`;
   await loadAccounts();
+  loadNicknames().then(()=>renderPlatCards());
   renderPlatCards();
 }
 async function renderPlatCards(){
@@ -174,9 +180,12 @@ async function renderPlatCards(){
     const st=statusMap[a.slug];
     const verified=!!st;
     const source=verified?st:a;
-    const row=(key,n)=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-      <span>${n}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
+    const row=(key,n)=>{
+      const nick=(key==='chaoxing'&&CX_NICKNAMES[a.slug])?` <span class="small muted">(${esc(CX_NICKNAMES[a.slug])})</span>`:'';
+      return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+      <span>${n}${nick}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
       <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
+    };
     return `<div class="card"><div class="row spread">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
@@ -266,7 +275,7 @@ async function startQr(plat){
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
     if(st.qr){ const img=$('lmQr'); if(img && (!img.src||img.style.opacity==='.35')){ img.src='data:image/png;base64,'+st.qr; img.style.opacity='1'; } }
-    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refresh();},800); }
+    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; loadNicknames(); setTimeout(()=>{closeLogin();refresh();},800); }
     else if(st.state==='need2fa'){ clearInterval(window._qrTimer); toast('需要双因子二次校验'); if(st.twoFactorUrl) window.open(st.twoFactorUrl,'_blank'); }
     else if(st.state==='failed'||st.state==='expired'){
       clearInterval(window._qrTimer);
@@ -279,7 +288,7 @@ async function startQr(plat){
 function startCxQr(){ startQr('chaoxing'); }
 async function doCxPwd(){
   const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
-  toast(d.message||''); if(d.ok){ closeLogin(); refresh(); }
+  toast(d.message||''); if(d.ok){ PLAT_STATUS=[]; loadNicknames(); closeLogin(); refresh(); }
 }
 async function doIcveToken(){
   const d=await post('/api/login/icve/token',{slug:window._loginSlug,token:$('icveTok').value});
