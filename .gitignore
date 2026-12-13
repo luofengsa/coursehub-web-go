@@ -1,3 +1,7 @@
+# 研究/分析文档仅本地保留，不入库（GitHub 只保留代码）
+docs/
+artifacts/
+
 # 测试数据/登录态
 profiles/
 shared/

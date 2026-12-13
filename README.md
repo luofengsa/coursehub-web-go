@@ -47,7 +47,7 @@ coursehub-web-go/
 │   │   ├── taskqueue.go        # 并发任务队列（submit/cancel/list/stats）
 │   │   └── taskqueue_test.go
 │   ├── platform/               # 各平台协议实现（重点：chaoxing.go）
-│   │   ├── chaoxing.go         # 学习通：登录/课程/刷课/作业（协议见 docs/PROTOCOLS.md）
+│   │   ├── chaoxing.go         # 学习通：登录/课程/刷课/作业/答题
 │   │   ├── aianswer.go         # AI 答题客户端（可选增强）
 │   │   ├── captcha.go          # 学习通验证码通关
 │   │   ├── coursehomework.go   # 学习通课程作业（mooc2/work/list）
@@ -64,21 +64,13 @@ coursehub-web-go/
 │       ├── adapter.go          # 平台实现注入（Wire）
 │       ├── embed.go            # 前端静态资源 go:embed
 │       └── web/                # 前端 index.html / app.js
-├── profiles/<slug>/state/      # 运行时：cookie / token / 二维码
-├── docs/
-│   ├── DEVELOPMENT.md          # 开发手册
-│   └── PROTOCOLS.md            # 已确认的平台协议（本地存档）
+├── profiles/<slug>/state/      # 运行时：cookie / token / 二维码（不入库）
 └── current.txt                 # 当前档案 slug
 ```
 
 ## 前端
 
 前端是内嵌的单页（`internal/web/web/`），`go:embed` 打包进 exe，改前端后需重新 `go build`。
-
-## 文档
-
-- [开发手册](docs/DEVELOPMENT.md) — 架构、API、数据结构、扩展平台、调试
-- [已确认协议](docs/PROTOCOLS.md) — 学习通等平台实测/源码确认的请求协议（本地存档）
 
 ## 构建与测试
 
@@ -103,12 +95,10 @@ $env:CX_BRUSH_COURSE="4"; $env:CX_BRUSH_LIMIT="1"; go test ./internal/platform/ 
 
 门控变量：`CX_SLUG`(档案名，默认 default)、`CX_BRUSH_COURSE`(课程序号)、`CX_BRUSH_DRYRUN=1`(只展开任务点)、`CX_BRUSH_LIMIT`(最多刷几章)、`CX_SCAN_N`(扫描前 N 门)。⚠️ 刷课会真实修改账号进度。
 
-## 隐私与脱敏
+## 隐私
 
-- 本仓库已脱敏：协议研究产物中的账号 uid、姓名、学号、Cookie 片段、IP、令牌、本地绝对路径均已替换为 `<REDACTED_*>` 占位符。
-- 真实配置（`web-data/config.ini`，含 API key / 题库 token）和登录态（`profiles/`）、题库缓存（`shared/`）均通过 `.gitignore` 排除，不在版本库中。
-- 集成测试默认跳过，只有显式设置 `CX_*` 环境变量才会连接真实平台；请自行保管 cookie 与 token，不要提交。
+真实配置（`web-data/config.ini`，含 API key / 题库 token）、登录态（`profiles/`）、题库缓存（`shared/`）均通过 `.gitignore` 排除，不在版本库中。集成测试默认跳过，只有显式设置 `CX_*` 环境变量才会连接真实平台。
 
 ## 说明
 
-本项目为本地个人工具。学习通协议细节来自 `chaoxing` 项目源码（`coursehub/app/backend/platforms/chaoxing/`）与实测验证，逐条记录在 [docs/PROTOCOLS.md](docs/PROTOCOLS.md)，便于后续维护时对照。
+本项目为本地个人工具，仅发布源码；学习通/智慧树/智慧职教协议实现细节均内嵌在 `internal/platform/` 代码与注释中。
