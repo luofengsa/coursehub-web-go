@@ -16,7 +16,11 @@ func TestLiveSubmitChapterWorkViaQueue(t *testing.T) {
 		t.Skip("设置 CX_BRUSH_LIVE=1 且 CX_CHAPTER_WORK=1 才会真实提交章节检测")
 	}
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	s := NewChaoxing(stateDir)
 	// 注入真实 AI（从 web-data/config.ini），验证配 AI 后的答题链。
 	cfg := core.NewConfig(filepath.Join(root, "..", "..", "web-data", "config.ini"))

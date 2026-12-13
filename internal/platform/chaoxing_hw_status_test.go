@@ -20,7 +20,11 @@ func TestLiveCheckHomeworkStatus(t *testing.T) {
 	answerID := "56548009"
 	enc := "8903383261bf92e967824ff28aa7e0f1"
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	s := NewChaoxing(stateDir)
 	r, err := s.http.Get("https://mooc1.chaoxing.com/mooc-ans/mooc2/work/answer-list?courseId="+courseID+
 		"&classId="+classID+"&cpi="+cpi+"&workId="+workID+"&answerId="+answerID+"&enc="+enc, nil)

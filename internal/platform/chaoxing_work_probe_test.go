@@ -17,7 +17,11 @@ func TestLiveProbeChapterWork(t *testing.T) {
 		t.Skip("设置 CX_BRUSH_LIVE=1 启用")
 	}
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	s := NewChaoxing(stateDir)
 	if st := s.VerifyLogin(); st != "VALID" {
 		t.Fatalf("登录态=%s", st)

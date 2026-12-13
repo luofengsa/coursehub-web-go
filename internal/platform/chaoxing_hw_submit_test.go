@@ -21,7 +21,11 @@ func TestLiveSubmitOneHomework(t *testing.T) {
 		t.Fatal("请用 CX_HW_URL 指定作业答题页 URL")
 	}
 	root, _ := os.Getwd()
-	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", "default", "state"))
+	slug := os.Getenv("CX_SLUG")
+	if slug == "" {
+		slug = "default"
+	}
+	stateDir := filepath.Clean(filepath.Join(root, "..", "..", "profiles", slug, "state"))
 	s := NewChaoxing(stateDir)
 	if st := s.VerifyLogin(); st != "VALID" {
 		t.Fatalf("登录态=%s", st)
