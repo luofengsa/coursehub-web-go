@@ -34,7 +34,7 @@
 
 ## 项目内技术协议档案（真正对应“登录/刷课/上报”）
 
-来源：`D:\Docker\git clone\coursehub-web-go\docs\chaoxing-protocols\00-学习通协议总档.md` 及同目录 01-04。
+来源：`<PROJECT_ROOT>\docs\chaoxing-protocols\00-学习通协议总档.md` 及同目录 01-04。
 
 - `00-学习通协议总档.md`：唯一入口档案，含证据等级约定和域名/系统矩阵；410 行。
   - §1 认证与登录协议：`/fanyalogin` 账密（AES-128-CBC，key=iv=`u2oh6Vu^HWe4_AES`）、验证码、机构账号、二维码、v8 独立登录链、SSO、双因子。

@@ -1,6 +1,6 @@
 # 20 · 超星学习通 视频 / 文档 / 音频 / 直播 播放与任务点上报链路
 
-> 采集环境：Windows 宿主 + Python 3.14(uv) urllib + 真实登录 Cookie（fid=2676, _uid=466941384, cpi=567514089）
+> 采集环境：Windows 宿主 + Python 3.14(uv) urllib + 真实登录 Cookie（fid=2676, _uid=<REDACTED_UID>, cpi=567514089）
 > 采集时间：2026-12-10 21:30–21:45（服务端时间同时区）
 > 证据目录：`docs/chaoxing-research/live/raw_video/`（本文件引用的 `v_*`/`w_*`/`x_*`/`y_*`/`r_*` 全部真实响应原文）
 > 脚本目录：同目录 `_q9.py`～`_q14.py`（可复跑）、`_pw/_dec6.js`（播放器脚本解码器）
@@ -97,7 +97,7 @@ var _0x21518a = [
 | `otherInfo` | 附件 | `nodeId_1261604285-cpi_567514089-rt_d-ds_0-ff_1-be_0_0-vt_1-v_6-enc_f86e811e20372a1de81bdd3c751a704c&courseId=267876145` | **末尾自带 `&courseId=…`**，必须整体 URL 编码，否则参数被截断 |
 | `courseId` | mArg | `267876145` | |
 | `jobid` | 附件 | `1630205351721129` | video 附件**无 jtoken** |
-| `userid` | `_uid` | `466941384` | 不是 fid |
+| `userid` | `_uid` | `<REDACTED_UID>` | 不是 fid |
 | `isdrag` | 播放器事件 | `0`=正常心跳，`1`/`2`=拖动 | 见 §3.3 的短路条件 |
 | `enc` | md5(见 §3.2) | `a9aaadff40a6147c3b8802745916f1c8`（pt=60,dur=427） | 32 位小写 hex |
 | `rt` | mArg.rt / otherInfo `rt_d`/`rt_1` | `0.5`（默认）／`0.9`（`rt_d`）／`1`（`rt_1`） | 仓库已有该回退逻辑 |
@@ -128,8 +128,8 @@ enc    = md5_hex(encRaw)
 
 | 场景 | encRaw | md5 |
 |------|--------|-----|
-| pt=60, dur=427, 从头播 | `[156718205][466941384][1630205351721129][df112e7add055c022b69a925c6dda6d0][60000][d_yHJ!$pdA~5][427000][0_427]` | `a9aaadff40a6147c3b8802745916f1c8` |
-| pt=120, dur=427 | `[156718205][466941384][1630205351721129][df112e7add055c022b69a925c6dda6d0][120000][d_yHJ!$pdA~5][427000][0_427]` | `dfcbf44d1ba855367cbfc04004a2c1c8` |
+| pt=60, dur=427, 从头播 | `[156718205][<REDACTED_UID>][1630205351721129][df112e7add055c022b69a925c6dda6d0][60000][d_yHJ!$pdA~5][427000][0_427]` | `a9aaadff40a6147c3b8802745916f1c8` |
+| pt=120, dur=427 | `[156718205][<REDACTED_UID>][1630205351721129][df112e7add055c022b69a925c6dda6d0][120000][d_yHJ!$pdA~5][427000][0_427]` | `dfcbf44d1ba855367cbfc04004a2c1c8` |
 | pt=60，末段误写 `0_427` 以外的 `0_0` | — | `9ba0735ed1f8818717956590ef5504bc`（对照用） |
 | jobid 置空 | `[…][][…]` | `9a3ca645a2daa04158ea9318fd0bbd1b` |
 
@@ -186,8 +186,8 @@ GET /mooc-ans/multimedia/log/a/156718205/1630205351721129?…                   
 ```html
 <dd>【9011】很抱歉，您没有权限访问这个页面！code=6 </dd>
 <div class="infoCon">
-  <p>466941384</p>          <!-- userid 已被识别 -->
-  <p>39.191.222.208</p>     <!-- 出口 IP -->
+  <p><REDACTED_UID></p>          <!-- userid 已被识别 -->
+  <p><REDACTED_IP></p>     <!-- 出口 IP -->
   <p>mooc-p4-2924708611-pbkdq</p>  <!-- 服务端实例 -->
   <p>2026-12-10 21:42:07</p>
 </div>

@@ -4,7 +4,7 @@
 > 但真正决定"能不能拿到非空 mArg"的是它前面两级：`studentcourse`（下发 enc）与 `studentstudyAjax`（下发 num / cardcount / iframe src）。
 > 所有实测样本存于 `docs/chaoxing-research/live/raw/`，复现脚本为 `docs/chaoxing-research/live/_tp_*.py`。
 
-测试账号：fid=2676，userid=466941384，cpi=567514089。
+测试账号：fid=2676，userid=<REDACTED_UID>，cpi=567514089。
 样本课程：courseid=267876145 / clazzid=156718205 / knowledgeId=1261604281（含视频任务点）；
 courseid=224451327 / clazzid=154953027 / knowledgeId=556027363（含文档任务点）。
 
@@ -73,7 +73,7 @@ userid, videoAutoPlay, videoTopicCloud
 |---|---|---|
 | `defaults.knowledgeid` | 1261604281 | document/readv2 完成接口的 `knowledgeid`（比从 otherInfo 正则抠 nodeId 更可靠） |
 | `defaults.courseid` / `defaults.clazzId` | 267876145 / 156718205 | 同上传参 |
-| `defaults.userid` | 466941384 | enc 的第 2 段 |
+| `defaults.userid` | <REDACTED_UID> | enc 的第 2 段 |
 | `defaults.cpi` | 567514089 | 上报 URL 里的 cp i |
 | `defaults.reportUrl` | `https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/567514089` | 视频上报基址（前端拼 `reportUrl + '/' + dtoken`） |
 | `defaults.isFiled` / `defaults.state` | 0 / 0 | 已交卷/已通过时前端直接 return，不发完成请求 |
@@ -263,7 +263,7 @@ var _0x21518a = [_0x236b4f['reportUrl'], '/', _0x236b4f['dtoken'],
 | `objectId` | attachment.objectId | **大写 I** |
 | `otherInfo` | attachment.otherInfo | 原样串（`nodeId_...-cpi_...`） |
 | `playingTime` | 播放毫秒累计 | |
-| `userid` | defaults.userid | 466941384 |
+| `userid` | defaults.userid | <REDACTED_UID> |
 | `type` | `video` | |
 | `enc` | md5(§6 公式) | **唯一签名** |
 | `rt` | 客户端随机/倍速 | 实测含 `0.5` |
@@ -286,7 +286,7 @@ var _0x21518a = [_0x236b4f['reportUrl'], '/', _0x236b4f['dtoken'],
 结论：
 1. **403 发生在业务校验之前**，与 `enc` 是否正确、路径段是 dtoken 还是 jobid 均无关（A/B/C 完全同一响应，仅调试串里的节点名不同）。
 2. 无 `enc` 的请求会掉进 **9010 人机验证**分支；一旦出现 9010 而未过验，后续所有变体统一降级为 **9011 封禁**。即该端点**前置风控**，不是签名算法问题。
-3. 403 页脚调试串（`uid 466941384 / 出口IP / mooc-2720956908-xxxxx / 时间戳`）证明身份已识别、被拒的是该请求本身。
+3. 403 页脚调试串（`uid <REDACTED_UID> / 出口IP / mooc-2720956908-xxxxx / 时间戳`）证明身份已识别、被拒的是该请求本身。
 4. 同会话紧接着请求 `cards` 仍 **200 / 27015B**（raw/tp_probe2_cards_doc.html），说明封禁是**端点级**，Cookie 未失效。
 
 **`initdatawithviewer` 未返回播放体**：三组参数（objectid+duration+clazzid+courseid+knowledgeid+cpi+jobid / 精简组 / 带 userid 组）全部 `200` 且正文为 `[]`（2 字节空数组）。该 objectid 的播放源直接来自 `/ananas/status` 的 `http`/`public_cdn_prefix` 字段，**不经过 initdata**。
@@ -347,7 +347,7 @@ var enc = md5(_0x36f37e);
 | 段 | 前端 | Rust | 来源字段 |
 |---|---|---|---|
 | {0} | clazzId | `clazz_id` | 课程 clazzid / `defaults.clazzId` |
-| {1} | userid | `userid`（cookie `_uid`/`UID`） | `defaults.userid` = 466941384（**建议优先用 defaults**） |
+| {1} | userid | `userid`（cookie `_uid`/`UID`） | `defaults.userid` = <REDACTED_UID>（**建议优先用 defaults**） |
 | {2} | jobid | `job_id` | attachment **顶层** `jobid`（video 有；document 常为 `null`，此时前端不上报） |
 | {3} | objectId | `object_id` | `property.objectid`（== 顶层 `objectId`） |
 | {4} | playingTime*1000 | `playing_sec * 1000` | 客户端自报播放位置 |

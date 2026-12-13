@@ -1,6 +1,6 @@
 # 24 补丁实现与副作用处置
 
-证据时间：2026-12-10　账号 uid=466941384 fid=2676
+证据时间：2026-12-10　账号 uid=<REDACTED_UID> fid=2676
 
 ## 一、已落地的 Rust 补丁（rust/coursehub/src/platform/chaoxing.rs）
 

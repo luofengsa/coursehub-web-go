@@ -9,7 +9,7 @@
   "result": 1,                 // 1 成功；0 失败（见 errorMsg）
   "msg": null,
   "data": {
-    "ext": { "_from_": "245917342_159524703_466941384_8f4877e7f0a5ac54af0a33cd5875258b" },
+    "ext": { "_from_": "245917342_159524703_<REDACTED_UID>_<REDACTED_ENC>" },
     "readingDuration": 1,
     "activeList": [ /* 活动数组 */ ]
   },

@@ -39,7 +39,7 @@
 | objectId | 0dd2bf49443c19530cb7a010c8777293 |
 | jobid | 1630205215953644 |
 | personid / cpi | 567514089 |
-| userid / uid | 466941384 |
+| userid / uid | <REDACTED_UID> |
 | dtoken | b2665a2a83667a2693a3042dda01ae7d |
 | duration / attDuration | 341 / 341 |
 | 课程名 | 军事理论（同济大学版） |
@@ -51,7 +51,7 @@ GET /mooc-ans/multimedia/log/a/567514089/b2665a2a83667a2693a3042dda01ae7d
  ?clazzId=156718205&playingTime=300&duration=341&clipTime=0_341
  &objectId=0dd2bf49443c19530cb7a010c8777293
  &otherInfo=nodeId_1261604281-cpi_567514089-rt_d-ds_0-ff_1-be_0_0-vt_1-v_6-enc_85cd3e33bf36237cb301db7cbcafd83e&courseId=267876145
- &jobid=1630205215953644&userid=466941384&isdrag=3&view=pc
+ &jobid=1630205215953644&userid=<REDACTED_UID>&isdrag=3&view=pc
  &enc=0769141e12fb0e5dc23cb5f1df148ed8&rt=0.9
  &videoFaceCaptureEnc=45ea9e2adfcb56dce2a24ba7f3f7aa6b&dtype=Video
  &_t=1796914358530&attDuration=341&attDurationEnc=b4792582566cf685842684db7f8473f7
@@ -69,7 +69,7 @@ GET /mooc-ans/multimedia/log/a/567514089/b2665a2a83667a2693a3042dda01ae7d
 在播放器 iframe 内钩 `window.md5`，抓到真实入参：
 
 ```
-[156718205][466941384][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
+[156718205][<REDACTED_UID>][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
 ```
 
 md5 结果 = `0769141e12fb0e5dc23cb5f1df148ed8`，与该请求 URL 里的 `enc` **完全一致**。

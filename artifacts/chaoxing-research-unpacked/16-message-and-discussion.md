@@ -1,6 +1,6 @@
 # 16 · 消息 / 通知 / 讨论 / 答疑 / 班级活动 接口实测
 
-> 本文所有结论均来自 **带 Cookie 的实测**（账号 fid=2676 / _uid=466941384 / UID=466941384），
+> 本文所有结论均来自 **带 Cookie 的实测**（账号 fid=2676 / _uid=<REDACTED_UID> / UID=<REDACTED_UID>），
 > 响应原文逐字保存在 `docs/chaoxing-research/live/raw/`，脚本在 `docs/chaoxing-research/live/_msg_probe*.py`。
 > 标注「实测」的行都可复现；标注「代码证据」的行来自前端 JS 反查，未产生写入流量。
 
@@ -24,7 +24,7 @@
 User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
 X-Requested-With: XMLHttpRequest
 Referer: <见各接口>
-Cookie: fid=2676; _uid=466941384; UID=466941384; vc3=...; uf=...; JSESSIONID=6EEE83A025F358686FB486D05E7E4745
+Cookie: fid=2676; _uid=<REDACTED_UID>; UID=<REDACTED_UID>; vc3=...; uf=...; JSESSIONID=<REDACTED_SESSION>
 ```
 
 > 注意：**Referer 缺失或指向错误域时，notice/groupweb 一律返回登录页或「非法请求」**，这是这两个域最常见的失败原因。
@@ -367,7 +367,7 @@ Authorization: Bearer <userToken>
 
 ```python
 import requests
-org, app, user, token = "ORG", "APP", "466941384", "TOKEN"
+org, app, user, token = "ORG", "APP", "<REDACTED_UID>", "TOKEN"
 r = requests.post(
     f"https://im.chaoxing.com/{org}/{app}/users/{user}/messages/search/get",
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -459,7 +459,7 @@ tags=classId0000001,classId{clazzid},courseId{cid}
                        "canSeeReadCount": 1, "canClickReadCount": 1, "...": 0 }
   },
   "member": { "circleId": 57014233, "id": 375128784, "personId": 1416817052,
-              "puid": 466941384, "personName": "金煜城", "manager": 1,
+              "puid": <REDACTED_UID>, "personName": "<REDACTED_NAME>", "manager": 1,
               "isBanned": 0, "joinTime": 1792670018000,
               "lastGetTopicListTime": 1796909496865, "noUpdateSolr": 1,
               "deptId": 0, "folderId": 0 },
@@ -653,7 +653,7 @@ Referer: https://mobilelearn.chaoxing.com/page/active/index
   "result": 1,
   "msg": null,
   "data": {
-    "ext": { "_from_": "245917342_159524703_466941384_8f4877e7f0a5ac54af0a33cd5875258b" },
+    "ext": { "_from_": "245917342_159524703_<REDACTED_UID>_<REDACTED_ENC>" },
     "readingDuration": 1,
     "activeList": [{
       "userStatus": 1, "nameOne": "手势签到", "nameTwo": "", "nameFour": "11-10 19:13",
@@ -743,7 +743,7 @@ Referer: https://mobilelearn.chaoxing.com/page/active/index
 ### 6.1 Cookie 组成（实测必需项）
 
 ```text
-fid=2676; _uid=466941384; UID=466941384; vc3=...; uf=...; JSESSIONID=6EEE83A025F358686FB486D05E7E4745
+fid=2676; _uid=<REDACTED_UID>; UID=<REDACTED_UID>; vc3=...; uf=...; JSESSIONID=<REDACTED_SESSION>
 ```
 
 | Cookie | 作用 | 缺失后果 |
@@ -911,4 +911,4 @@ fid=2676; _uid=466941384; UID=466941384; vc3=...; uf=...; JSESSIONID=6EEE83A025F
 
 ---
 
-*实测时间：2026-12-10 · 账号 fid=2676 / _uid=466941384 · 证据目录 `docs/chaoxing-research/live/raw/`*
+*实测时间：2026-12-10 · 账号 fid=2676 / _uid=<REDACTED_UID> · 证据目录 `docs/chaoxing-research/live/raw/`*

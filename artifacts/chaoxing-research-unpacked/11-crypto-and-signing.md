@@ -515,18 +515,18 @@ fn device_code(state_dir: &Path, slug: &str) -> String {
 样本（`docs/chaoxing-research/live/cookie.txt:1`，本会话扫码登录后落地）：
 
 ~~~
-JSESSIONID=6EEE83A025F358686FB486D05E7E4745; route=52ffa9af7a380e114204ed76732d509c;
-fid=2676; _uid=466941384; _d=1796908720501; UID=466941384;
+JSESSIONID=<REDACTED_SESSION>; route=52ffa9af7a380e114204ed76732d509c;
+fid=2676; _uid=<REDACTED_UID>; _d=<REDACTED_TS>; UID=<REDACTED_UID>;
 vc3=ecbgD3e%2BkDGGjsJQWlZ1XhmmfMeb0ZBHjWY7jDvRLoQg82OBEYLiG5GjlhZhPOkrrB5wKNyRvOJJMPo9P8bPo2PZn8ma9PSvJPdpjIG3KfNHeEqFZDmj%2FuoIIK5J2LI25B%2BBVl4dGA8mZwJTPF
 ~~~
 
 | cookie | 结构与判定 | 生命周期 | 可复用性 | 等级 |
 |---|---|---|---|---|
 | `vc3` | URL 编码的 Base64；解码后 **109 字节**，熵 6.37、可打印率 0.39，长度既非 16 也非 8 的倍数 → **不是 AES/DES 密文**，是自定义编码/带校验的二进制票据；已知 AES 密钥（key=iv=`u2oh6Vu^HWe4_AES`）解密直接报 `DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH` | 账号级，随重登/改密轮换 | **可复用**：与 `_uid` 一起原样透传即可，不要尝试解码 | B（结构实测） |
-| `_d` | `1796908720501` = 13 位毫秒时间戳，等于抓取时刻（2026-12-10 21:18:40 +08） | 每会话刷新 | 无签名作用，可任意改，不必复用 | A（值可验算） |
+| `_d` | `<REDACTED_TS>` = 13 位毫秒时间戳，等于抓取时刻（2026-12-10 21:18:40 +08） | 每会话刷新 | 无签名作用，可任意改，不必复用 | A（值可验算） |
 | `route` | `52ffa9af7a380e114204ed76732d509c` = 32 hex 网关路由票（与 `route_widget`/`route_mobilelearn` 同族但不同值） | 会话/节点级，随响应重发 | **不可复用为身份**；cookie jar 自动存取即可 | A（同族三份样本互不相同） |
 | `JSESSIONID` | 32 hex 大写，Java 会话 id | 分钟级，每次响应可能重发 | 不可作为长期凭据 | A |
-| `_uid` / `UID` / `fid` | 账号 id 2676 与用户 id 466941384，纯数字明文 | 账号级 | **可复用**：`_uid` 是 `cx_enc` 的 `userid` 输入（§3.1），也是「是否已登录」的唯一判据（`chaoxing.rs:140,553,848`） | A |
+| `_uid` / `UID` / `fid` | 账号 id 2676 与用户 id <REDACTED_UID>，纯数字明文 | 账号级 | **可复用**：`_uid` 是 `cx_enc` 的 `userid` 输入（§3.1），也是「是否已登录」的唯一判据（`chaoxing.rs:140,553,848`） | A |
 
 **结论**：一套可直接复用的登录态是 `_uid` + `UID` + `fid` + `vc3`（+ 可选 cookie jar 内的 `route*`）。`JSESSIONID`、`route*` 属传输层，跨会话无效；`_d` 只是时间戳。`vc3` 不必也不应尝试解密 —— 全仓没有任何解 `vc3` 的代码，第三方实现一律透传。
 ---

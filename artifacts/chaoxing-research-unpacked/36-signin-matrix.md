@@ -1,4 +1,4 @@
-证据时间 2026-12-10，uid=466941384 fid=2676
+证据时间 2026-12-10，uid=<REDACTED_UID> fid=2676
 
 # 36 · 签到全姿态参数矩阵（普通 / 拍照 / 位置 / 手势 / 二维码 / 签到码）
 
@@ -50,7 +50,7 @@ activeId, uid, fid, courseId, classId, clientip(""), appType("15"), name, userag
 
 ```
 GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax
-    ?activeId=7000187673674&uid=466941384&fid=2676&courseId=266911718&classId=154758994
+    ?activeId=7000187673674&uid=<REDACTED_UID>&fid=2676&courseId=266911718&classId=154758994
     &clientip=&appType=15&name=%E9%87%91%E7%85%9C%E5%9F%8E&useragent=&latitude=-1&longitude=-1
 → 200 / 18 B / "您已签到过了"
 ```
@@ -91,7 +91,7 @@ preSign 的 200 响应是**“已签到结果页”**（16.2–16.6K 字符）�
 | preSign 页面字段（真实取值示例） | 喂给 stuSignajax | 说明 |
 |---|---|---|
 | `var activeId = "8000187194679"` | `activeId` | 一一对应 |
-| `var uid = "466941384"` | `uid` | 传了但服务端以 Cookie 会话为准（`3.4） |
+| `var uid = "<REDACTED_UID>"` | `uid` | 传了但服务端以 Cookie 会话为准（`3.4） |
 | 页面 `courseId` / `classId` | `courseId` / `classId` | 一一对应 |
 | `var pUid = "81346042"` | **不发** | 仅 `showReportDialog()` 拼 `https://groupweb.chaoxing.com/pc/report/reportIndex` 用 |
 | `var appType = '15'` | `appType` | 一一对应 |
@@ -111,7 +111,7 @@ preSign 的 200 响应是**“已签到结果页”**（16.2–16.6K 字符）�
 |---|---|---|---|
 | `uid=466941385`（伪造他人） | 200 | 18 | `您已签到过了` |
 | **完全不带 `uid`** | 200 | 18 | `您已签到过了` |
-| 正常 `uid=466941384`（17 号） | 200 | 18 | `您已签到过了` |
+| 正常 `uid=<REDACTED_UID>`（17 号） | 200 | 18 | `您已签到过了` |
 
 → 三者回执**逐字节相同**。身份取自 Cookie 会话，`uid`/`name` 只是客户端自报，去掉也不影响判定。
 

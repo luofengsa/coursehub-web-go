@@ -1,6 +1,6 @@
 # 33 视频任务点自动完成链路（协议取证）
 
-> 证据时间 2026-12-10，uid=466941384 fid=2676
+> 证据时间 2026-12-10，uid=<REDACTED_UID> fid=2676
 
 本章只记录**可复现的 HTTP 事实**与**已从播放器 JS 源码确证的构造规则**。所有请求串行、间隔 1.6s，只做 GET 读取与一次上报探测，未做任何写操作（未提交作业、未改课程状态）。
 取证对象：course=267876145，clazz=156718205，knowledgeid=1261604281，cpi=567514089，任务点 objectId=0dd2bf49443c19530cb7a010c8777293，jobid=1630205215953644。
@@ -103,7 +103,7 @@ B 接口响应里的 `mArg = {...}`（注意页面里还有一行干扰 `mArg = 
 | cpi / cardid | `567514089` / `1266593024` | 课程点 ID / 卡片 ID |
 | ktoken | `794129a83c9b57b1fdf465b7cd696f2c` | 卡片 token |
 | defenc / mtEnc / qnenc | `008a00e1…` / `a9f57192…` / `5d29240d…` | 服务端下发校验串（**不可自算**） |
-| clazzId / courseid / userid / fid | 156718205 / 267876145 / 466941384 / 2676 | 身份 |
+| clazzId / courseid / userid / fid | 156718205 / 267876145 / <REDACTED_UID> / 2676 | 身份 |
 
 ---
 
@@ -152,7 +152,7 @@ JS 用数组 `[...].join('')` 拼 URL，顺序固定。**视频走 `_0x23fdb6`�
 | objectId | 附件 | 0dd2… | |
 | otherInfo | 附件 | 原文含 `&courseId=` | **整体 URL 编码**后作为单值 |
 | jobid | 附件顶层 jobid | 1630205215953644 | 空则传空串 |
-| userid | defaults.userid | 466941384 | |
+| userid | defaults.userid | <REDACTED_UID> | |
 | isdrag | 事件码 | 0/1/2/3/4，见 §8 | |
 | view | 常量 | `pc` | 固定 |
 | enc | md5(明文) | 见 §7 | 小写 hex |
@@ -168,7 +168,7 @@ https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/567514089/b2665a2a83667a269
 ?clazzId=156718205&playingTime=60&duration=341&clipTime=0_341
 &objectId=0dd2bf49443c19530cb7a010c8777293
 &otherInfo=nodeId_1261604281-cpi_567514089-rt_d-ds_0-ff_1-be_0_0-vt_1-v_6-enc_85cd3e33bf36237cb301db7cbcafd83e%26courseId%3D267876145
-&courseId=267876145&jobid=1630205215953644&userid=466941384&isdrag=0&view=pc
+&courseId=267876145&jobid=1630205215953644&userid=<REDACTED_UID>&isdrag=0&view=pc
 &enc=4b68966be6abdcc125d2bbb135175534&rt=0.5&videoFaceCaptureEnc=45ea9e2adfcb56dce2a24ba7f3f7aa6b
 &dtype=Video&_t=1796911150436&attDuration=341&attDurationEnc=b4792582566cf685842684db7f8473f7
 &courseEngineInfo=false
@@ -198,7 +198,7 @@ Ext.String.format(template,
 | 位 | 内容 | 单位 | 实测 |
 |---|---|---|---|
 | 0 | clazzId | — | 156718205 |
-| 1 | userid | — | 466941384 |
+| 1 | userid | — | <REDACTED_UID> |
 | 2 | jobid（空则空串） | — | 1630205215953644 |
 | 3 | objectId | — | 0dd2bf49443c19530cb7a010c8777293 |
 | 4 | **playingTime × 1000** | **毫秒** | 60000 |
@@ -210,7 +210,7 @@ Ext.String.format(template,
 
 | playingTime | 明文 | md5 |
 |---|---|---|
-| 60 | `[156718205][466941384][1630205215953644][0dd2bf49443c19530cb7a010c8777293][60000][d_yHJ!$pdA~5][341000][0_341]` | `4b68966be6abdcc125d2bbb135175534` |
+| 60 | `[156718205][<REDACTED_UID>][1630205215953644][0dd2bf49443c19530cb7a010c8777293][60000][d_yHJ!$pdA~5][341000][0_341]` | `4b68966be6abdcc125d2bbb135175534` |
 | 120 | 同上，第 5 段 `120000` | `dc7a64759911ad6bbb230ffa00b7f1b2` |
 | 240 | 第 5 段 `240000` | `8b7924e5a636f79d85f10976a7c0bb62` |
 | 300 | 第 5 段 `300000` | `0769141e12fb0e5dc23cb5f1df148ed8` |
@@ -291,8 +291,8 @@ if (statusCode == 200) {
 ```
 403
 【9011】很抱歉，您没有权限访问这个页面！code=6
-466941384
-39.191.222.208
+<REDACTED_UID>
+<REDACTED_IP>
 mooc-2720956908-jk4sm
 2026-12-10 21:59:14
 ```

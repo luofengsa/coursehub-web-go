@@ -1,6 +1,6 @@
 # 14 课程章节树测绘（courseId=245917342）
 
-> 只读取证报告。取证时间：2026-12-10 22:52（本地）。账号 uid=466941384，fid=2676。
+> 只读取证报告。取证时间：2026-12-10 22:52（本地）。账号 uid=<REDACTED_UID>，fid=2676。
 > 全程仅 GET 请求：未提交作业/考试/签到，未播放视频（未做任何播放上报），未新建直播，未修改账号数据。
 > 结构化数据见 [live/chapter_map.json](live/chapter_map.json)。
 
@@ -25,8 +25,8 @@
 | courseId | `245917342` |
 | classId（主） | `159524703`（同课程另一班 `158038979` 已对照） |
 | cpi | `567514089` |
-| uid / fid | `466941384` / `2676` |
-| oldenc（章节页凭证） | `8f4877e7f0a5ac54af0a33cd5875258b` |
+| uid / fid | `<REDACTED_UID>` / `2676` |
+| oldenc（章节页凭证） | `<REDACTED_ENC>` |
 | enc（目录页凭证） | `33045658f329007b9bf06896675e4e3b`（当次有效） |
 
 两类 enc 用途不同、不可互换：`enc` 由 mooc2-ans 课程页每次加载重新签发，用于目录页 `studentcourse`；`oldenc` 用于章节页 `studentstudy`。用错会得到 302 或「参数验证不通过」（见第 5 节）。
@@ -36,7 +36,7 @@
 | # | 请求（只读 GET） | 状态码 / 字节 | 关键提取 |
 |---|---|---|---|
 | 1 | `https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=245917342&clazzid=159524703&cpi=567514089&enc=33045658f329007b9bf06896675e4e3b&ut=s` | 200 / 21378 B | 章节树只有 1 个节点 |
-| 2 | `https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=8f4877e7f0a5ac54af0a33cd5875258b&mooc2=1&hidetype=0&ut=s` | 200 / 151512 B | 页面内 `var stu_knowledgeId = "1050991327"` |
+| 2 | `https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=<REDACTED_ENC>&mooc2=1&hidetype=0&ut=s` | 200 / 151512 B | 页面内 `var stu_knowledgeId = "1050991327"` |
 | 3 | `https://mooc1.chaoxing.com/mycourse/studentstudyAjax?courseId=245917342&clazzid=159524703&chapterId=1050991327&cpi=567514089&verificationcode=&mooc2=1&microTopicId=0&editorPreview=0&isPreviewVideo=false&videoWidth=0&videoHeight=0&targetVideoJobId=&cardIndex=0`（Referer=studentstudy 页，X-Requested-With: XMLHttpRequest） | 200 / 18229 B | 唯一 iframe → `/mooc-ans/knowledge/cards?...` |
 | 4 | `https://mooc1.chaoxing.com/mooc-ans/knowledge/cards?clazzid=159524703&courseid=245917342&knowledgeid=1050991327&num=0&ut=s&cpi=567514089&v=2025-0424-1038-3&mooc2=1&isMicroCourse=false&editorPreview=0` | 200 / 24544 B | `nullImg.png` + 「暂无内容」；`mArg = ""` |
 | 5 | `https://mooc1.chaoxing.com/ananas/status/0dd2bf49443c19530cb7a010c8777293?k=1&flag=normal`（Referer=ananas 视频模块页） | 200 / 978 B | `length=156172420`、`duration=341`、`dtoken=b2665a2a83667a2693a3042dda01ae7d` |
@@ -87,7 +87,7 @@
 | mid / aid | `12552175630131727159477070` / `2440397622` | mArg |
 | 课程 | courseId=`267876145`，clazzId=`156718205`，knowledgeId=`1261604281`，「军事理论（同济大学版）」 | mArg `otherInfo=nodeId_1261604281-...&courseId=267876145`、`coursename` |
 
-证据文件：[live/raw/tp_big1261604281_marg.json](live/raw/tp_big1261604281_marg.json)（2958 B，完整 mArg 备份），其中 `topicList[0].name=国防的内涵`、`defaults.userid=466941384`，可确认是同一账号在另一门课里的任务点。
+证据文件：[live/raw/tp_big1261604281_marg.json](live/raw/tp_big1261604281_marg.json)（2958 B，完整 mArg 备份），其中 `topicList[0].name=国防的内涵`、`defaults.userid=<REDACTED_UID>`，可确认是同一账号在另一门课里的任务点。
 
 因此「ananas/status 带 Referer 返回 200/978B」只能证明**该 objectid 本身可读**，不能证明它属于 245917342。它真正可用的组合是：
 
@@ -122,7 +122,7 @@ grep -o "toOld('[^)]*)" /tmp/sc.html | sort -u
 # 2) 章节外壳（oldenc 才有效）
 curl -sS -o /tmp/study.html -w '%{http_code} %{size_download}\n' \
   -H "Cookie: $CK" \
-  'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=8f4877e7f0a5ac54af0a33cd5875258b&mooc2=1&hidetype=0&ut=s'
+  'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=<REDACTED_ENC>&mooc2=1&hidetype=0&ut=s'
 
 # 3) cards：任务点全部在 mArg.attachments 里
 curl -sS -o /tmp/cards.html -w '%{http_code} %{size_download}\n' \

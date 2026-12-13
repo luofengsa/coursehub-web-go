@@ -40,7 +40,7 @@ enc = md5( "[" + clazzId + "][" + uid + "][" + jobid + "][" + objectId + "]"
 | 段 | 取值 | 单位 | 说明 |
 |---|---|---|---|
 | 1 | clazzId | — | 页面 / URL 的 clazzid |
-| 2 | uid | — | Cookie `_uid`（缺失时 `UID`），实测 `466941384` |
+| 2 | uid | — | Cookie `_uid`（缺失时 `UID`），实测 `<REDACTED_UID>` |
 | 3 | jobid | — | `attachments[i].jobid` 顶层；可为空串（前端 `jobid||''`） |
 | 4 | objectId | — | `attachments[i].property.objectid` |
 | 5 | playingTime × 1000 | **毫秒** | 拖动时为 `"起-止"` 的**止**端 ×1000（见 §3） |
@@ -55,7 +55,7 @@ enc = md5( "[" + clazzId + "][" + uid + "][" + jobid + "][" + objectId + "]"
 
 **实测复核（A）**：回执样本
 ```
-[156718205][466941384][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
+[156718205][<REDACTED_UID>][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
 ```
 MD5 = `0769141e12fb0e5dc23cb5f1df148ed8`，与 URL 中 `enc` 完全一致；该请求返回 `isPassed:true`。
 
@@ -73,7 +73,7 @@ MD5 = `0769141e12fb0e5dc23cb5f1df148ed8`，与 URL 中 `enc` 完全一致；该�
 | otherInfo | `attachments[i].otherInfo` | **原样拼接** | 尾部自带 `&courseId={courseId}`；服务端据此得到 courseId |
 | courseId | otherInfo 尾部 | 服务端下发 | 前端 URL 数组里**没有**独立 courseId 段 |
 | jobid | `attachments[i].jobid` | 服务端下发 | 顶层字段，不是 property._jobid |
-| userid | Cookie `_uid` | 服务端下发 | 实测 466941384 |
+| userid | Cookie `_uid` | 服务端下发 | 实测 <REDACTED_UID> |
 | isdrag | 事件码 | 客户端 | 0 心跳 / 1 拖动 / 2 暂停 / 3 播放 / 4 结束 |
 | view | 常量 `pc` | 客户端 | — |
 | enc | §2 | 客户端计算 | md5 小写 |

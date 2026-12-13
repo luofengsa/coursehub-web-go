@@ -9,8 +9,8 @@
 
 | 来源 | 位置 | 用途 |
 |---|---|---|
-| chaoxing 参考源码 | `D:\Docker\git clone\coursehub\app\backend\platforms\chaoxing\api\{base,decode,cipher,config}.py` | 学习通协议**主依据**（base.py 1691 行，逐行核对） |
-| chaoxing exe 字节码 | `D:\Docker\git clone\chaoxing\{main,bytecode,uid,decode*}_dump.txt` | 与源码交叉验证（ThreadPoolExecutor(5)、get_enc、video_progress_log） |
+| chaoxing 参考源码 | `<JAVA_ROOT>\app\backend\platforms\chaoxing\api\{base,decode,cipher,config}.py` | 学习通协议**主依据**（base.py 1691 行，逐行核对） |
+| chaoxing exe 字节码 | `<REPO_ROOT>\{main,bytecode,uid,decode*}_dump.txt` | 与源码交叉验证（ThreadPoolExecutor(5)、get_enc、video_progress_log） |
 | 记忆（实测结论） | 知识库「大肥鱼的记忆」 | 「学习通不建议倍速但可多线程」「智慧树不建议多线程但可倍速」；学习通刷课实测 8/9 章节通过 |
 | 本机实现 | `internal/platform/chaoxing.go` | Go 移植 |
 

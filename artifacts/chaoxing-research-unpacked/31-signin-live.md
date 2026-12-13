@@ -1,10 +1,10 @@
-证据时间 2026-12-10，账号 uid=466941384 fid=2676
+证据时间 2026-12-10，账号 uid=<REDACTED_UID> fid=2676
 
 # 31 · 签到全链路实战复核（不制造活动）
 
 > 结论全部来自 2026-12-10 21:57–22:11 对 `mobilelearn.chaoxing.com` 的真实 HTTP 请求（本人 79 次 + lead 补充实测），
 > 均为 GET 或只读探测，且仅用「不存在 / 已结束」的 activeId 观察错误语义，**未产生任何有效签到或签退记录**。
-> Cookie：`docs/chaoxing-research/live/cookie.txt`（uid=466941384，fid=2676）；UA 为 Android 客户端串（内含 `appType:15`），
+> Cookie：`docs/chaoxing-research/live/cookie.txt`（uid=<REDACTED_UID>，fid=2676）；UA 为 Android 客户端串（内含 `appType:15`），
 > 附 `Referer: https://mobilelearn.chaoxing.com/` 与 `X-Requested-With: com.chaoxing.mobile`；请求间隔 ≥1.8s。
 
 ## 0. 对 17 号报告的四点修正

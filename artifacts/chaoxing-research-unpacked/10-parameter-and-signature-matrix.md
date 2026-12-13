@@ -10,7 +10,7 @@
 | L2 网关票 | Cookie `route` / `JSESSIONID` | 会话级，换会话即失效 | 网关路由粘连（同 `route` 必须落到同一后端） | 缺 `route` 时 `mooc2-ans` 返回 302 到 passport2 |
 | L3 资源票 | URL 参数 `enc` / `oldenc` / `enc2` / `workEnc` / `examEnc` / `cpi` / `ut` | 每门课一份，随课程页下发 | 课程维度授权，服务端用它校验「这门课对当前 uid 可见」 | 见 §2 |
 
-`_d=1796908720501` 只是抓取时刻的 13 位毫秒时间戳，**不参与签名**（crypto 报告已确认）。
+`_d=<REDACTED_TS>` 只是抓取时刻的 13 位毫秒时间戳，**不参与签名**（crypto 报告已确认）。
 
 ## 2. 课程维度参数（同一门课示例：courseid=245917342 clazzid=159524703 cpi=567514089）
 
@@ -18,7 +18,7 @@
 |---|---|---|---|---|
 | `cpi` | `567514089` | 课程列表链接 `stucoursemiddle?cpi=` | 几乎所有课程域请求 | 404 / 参数错误 |
 | `enc` | `33045658f329007b9bf06896675e4e3b` | 课程页 `a3_coursepage.html` 隐藏域 `id="enc"` | `studentcourse`（章节目录）、`work/list` 系列的部分入口 | `mycourse/stu` 返回 200 791B **『无效的参数』** |
-| `oldenc` | `8f4877e7f0a5ac54af0a33cd5875258b` | 同页隐藏域 `id="oldenc"` | **章节页 `mycourse/studentstudy` 必须用它**；activelist 回包 `ext._from_` 末尾 | 用 `enc` 请求章节页 → 200 791B『无效的参数』；用 `oldenc` → 200 151512B 真实章节页 |
+| `oldenc` | `<REDACTED_ENC>` | 同页隐藏域 `id="oldenc"` | **章节页 `mycourse/studentstudy` 必须用它**；activelist 回包 `ext._from_` 末尾 | 用 `enc` 请求章节页 → 200 791B『无效的参数』；用 `oldenc` → 200 151512B 真实章节页 |
 | `enc2` | `bcc60727cce70d869ee5efc77d25dea3` | 隐藏域 `id="enc2"` | `mooc2/work/list` 的第二个校验参数 | 作业列表『无权限的操作！』 |
 | `workEnc` | `0e5ea34ec2dc64ea70aed4e0f273f0fe` | 隐藏域 `id="workEnc"` | `mooc2/work/list` | 同上 |
 | `examEnc` | `332629f350e7247b6828dfaab69d252f` | 隐藏域 `id="examEnc"` | 考试列表/详情 | 『参数传递不正确！』 |
@@ -40,7 +40,7 @@
 ② 章节目录（21KB）—— 关键：这一页会下发**新的** enc
    GET https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse
        ?courseid=245917342&clazzid=159524703&cpi=567514089&enc=<A>&ut=s
-   页面隐藏域 id="enc" 的值 = B（这就是此前被叫作 oldenc 的 8f4877e7f0a5ac54af0a33cd5875258b）
+   页面隐藏域 id="enc" 的值 = B（这就是此前被叫作 oldenc 的 <REDACTED_ENC>）
 
 ③ 章节页 —— 只能用 B
    GET https://mooc1.chaoxing.com/mycourse/studentstudy
@@ -122,7 +122,7 @@ try{ mArg = {"hiddenConfig":false,"isMirror":false,"coursename":"军事理论（
 | `videoFaceCaptureEnc` | `45ea9e2adfcb56dce2a24ba7f3f7aa6b` | 人脸抓拍校验 |
 | `property` | `{jobid, mid, objectid, module:"insertvideo", size:156172420, hsize:"148.94 MB", fastforward:"true", switchwindow:"true", name:"1.1.mp4", type:".mp4"}` | 富媒体属性 |
 
-外层 `mArg.defaults` 还下发**每请求令牌**：`ktoken=794129a83c9b57b1fdf465b7cd696f2c`、`defenc`、`mtEnc=a9f571928b3c4631047b975c6dbacc7f`、`outlinkEnc`、`reportTimeInterval=60`、`playingCapture=1`、`silentFaceCapture=0`、`videoAutoPlay=0`、`userid=466941384`。`reportTimeInterval=60` 即**上报心跳 60 秒**。
+外层 `mArg.defaults` 还下发**每请求令牌**：`ktoken=794129a83c9b57b1fdf465b7cd696f2c`、`defenc`、`mtEnc=a9f571928b3c4631047b975c6dbacc7f`、`outlinkEnc`、`reportTimeInterval=60`、`playingCapture=1`、`silentFaceCapture=0`、`videoAutoPlay=0`、`userid=<REDACTED_UID>`。`reportTimeInterval=60` 即**上报心跳 60 秒**。
 
 ### 4.1 拿到 mArg 的三个前提（缺一个就是「暂无内容」空壳）
 
@@ -151,13 +151,13 @@ try{ mArg = {"hiddenConfig":false,"isMirror":false,"coursename":"军事理论（
 ```bash
 # 逐课活动（必填 courseId/classId，fid 不可缺但值随意）
 curl -s -b cookie.txt -H 'Referer: https://mobilelearn.chaoxing.com/' \
-  'https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist?fid=2676&courseId=245917342&classId=159524703&showNotStartedActive=0&_=1796908720501'
+  'https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist?fid=2676&courseId=245917342&classId=159524703&showNotStartedActive=0&_=<REDACTED_TS>'
 
 # 章节目录（用 enc）
 curl -s -b cookie.txt 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=245917342&clazzid=159524703&cpi=567514089&enc=33045658f329007b9bf06896675e4e3b&ut=s'
 
 # 章节页（用 oldenc）
-curl -s -b cookie.txt 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=8f4877e7f0a5ac54af0a33cd5875258b&mooc2=1&hidetype=0&ut=s'
+curl -s -b cookie.txt 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1050991327&courseId=245917342&clazzid=159524703&cpi=567514089&enc=<REDACTED_ENC>&mooc2=1&hidetype=0&ut=s'
 
 # 作业列表（workEnc + enc2）
 curl -s -b cookie.txt 'https://mooc1.chaoxing.com/mooc2/work/list?courseId=245917342&classId=159524703&cpi=567514089&ut=s&enc=0e5ea34ec2dc64ea70aed4e0f273f0fe&enc2=bcc60727cce70d869ee5efc77d25dea3'

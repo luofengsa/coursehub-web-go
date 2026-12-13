@@ -1,6 +1,6 @@
 # 45 · 考试/作业「试卷加载 + 题目 JSON + 保存答案」三段协议（courseId=267876145 实测）
 
-采集时间：2026-12-10 23:04–23:16（CST）｜账号 uid=466941384｜课程「军事理论（同济大学版）」courseId=267876145 / clazzId=156718205 / cpi=567514089
+采集时间：2026-12-10 23:04–23:16（CST）｜账号 uid=<REDACTED_UID>｜课程「军事理论（同济大学版）」courseId=267876145 / clazzId=156718205 / cpi=567514089
 采集方式：CDP(9222) + 真实会话 Cookie（live/cookie.txt）；**所有非 GET 请求在 Fetch.requestPaused(Request 阶段) 直接 failRequest(Aborted)，从未落到服务端**。
 边界：本文只做前三段（列表 → 试卷加载/题目 → 保存答案），交卷/提交端由另一 agent 负责，此处不重复实现。
 

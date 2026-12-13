@@ -1,7 +1,7 @@
 # 21 · 静态端点采集（work / exam / sign / active）
 
 - 生成时间：2026-12-10T15:08:16.235Z（UTC）
-- 会话 cookie：`docs/chaoxing-research/live/cookie.txt`（UID=466941384, fid=2676）
+- 会话 cookie：`docs/chaoxing-research/live/cookie.txt`（UID=<REDACTED_UID>, fid=2676）
 - 采集方式：Node 26 `fetch`，只读 GET，全程未发 POST；HTML 与 JS 原文落盘于 `docs/chaoxing-research/live/harvest/`。
 - 机读结果：`docs/chaoxing-research/live/endpoint_harvest.json`（含 rawFindings 逐条 file:line/上下文）。
 - 统计：页面 7 个，JS 64/64 个 200，原始命中 436 条，去重端点 208 个。

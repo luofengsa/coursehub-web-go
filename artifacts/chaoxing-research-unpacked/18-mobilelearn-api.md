@@ -1,7 +1,7 @@
 # mobilelearn.chaoxing.com v2 API 实测全集
 
 - 采集时间：2026-12-10 21:25 ~ 21:43（UTC+8）
-- 账号：fid=2676 / uid=466941384（学生视角，siteRole=3），19 门课、165 条活动
+- 账号：fid=2676 / uid=<REDACTED_UID>（学生视角，siteRole=3），19 门课、165 条活动
 - 客户端指纹：UA `Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36`
 - Cookie 来源：`docs/chaoxing-research/live/cookie.txt`（JSESSIONID / route / vc3 / _uid / UID / uf / cx_p_token / p_auth_token / xxtenc / spaceFid=2676 / siteRole=3）
 - 原始响应：`docs/chaoxing-research/live/raw_mobile/`（precise 44 份、rootsweep 22 份、bigsweep 10 份、sink 272 份、activelist 19 份）
@@ -281,7 +281,7 @@ mobilelearn 的 v2 接口族**不是自描述 API**：路由是否存在只能�
 | `courseId` / `classId` | 活动、班级、章节 | 必须真实存在；空串或伪值 → 500 |
 | `activeId` | 活动详情、签到、反馈、抽签 | 活动主键，取自 activelist 的 `id`（如 7000179669668） |
 | `activePrimaryId` | `pptSign/preSign`、`newsign/preSign` | 通常与 `activeId` 同值（克隆活动时不同） |
-| `uid` / `puid` / `puaId` | 签到、云盘、状态回写 | 本人 uid=466941384；`puaId` 是教师端操作对象 |
+| `uid` / `puid` / `puaId` | 签到、云盘、状态回写 | 本人 uid=<REDACTED_UID>；`puaId` 是教师端操作对象 |
 | `appType` | 签到族 | 15=PPT/二维码签到，12=手势签到，0=旧版 |
 | `DB_STRATEGY` / `STRATEGY_PARA` | 多数 v2 接口 | Rose 分库路由：`RANDOM`/`DEFAULT`/`COURSEID`/`PRIMARY_KEY`，`STRATEGY_PARA` 指明分片键名；不传通常也能通，但与官方一致可降低 500 概率 |
 | `domianKey` | `class/getIosDomainByDomainKey` | **官方拼写错误（domian 而非 domain）**，必须照抄 |

@@ -1,7 +1,7 @@
 # 44 签到协议取证（preSign → analysis → analysis2 → stuSignajax）
 
 - 取证时间：2026-12-10 23:0x–23:1x（本地 headless Chrome 157 + CDP）
-- 会话身份：uid=466941384，fid=2676，pid=567514089
+- 会话身份：uid=<REDACTED_UID>，fid=2676，pid=567514089
 - 范围：**入口只读取活动列表；分析链全为只读 GET，真实发送；`stuSignajax` 在 CDP `Request` 阶段 `failRequest(Aborted)` 拦截，未落到服务端**
 - 机读版：`docs/chaoxing-research/live/signin_protocol.json`
 - 原始证据：`live/raw/signin/`（`signin_chain_live.json`、`presign_*_<aid>.html`、`signin_abort_evidence.json`、`probe_only.json`、`active_map.json`）、`live/raw/live_chain/chain_*/step{0..4}_*.json`
@@ -163,7 +163,7 @@ GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax?activeId=<AID>&uid=<UID
 ### 4.1 已捕获的完整参数模板（abort 前 URL，原文）
 
 ```
-https://mobilelearn.chaoxing.com/pptSign/stuSignajax?activeId=7000188645866&uid=466941384&fid=2676
+https://mobilelearn.chaoxing.com/pptSign/stuSignajax?activeId=7000188645866&uid=<REDACTED_UID>&fid=2676
 &courseId=245917342&classId=158038979&clientip=&appType=15
 &name=%E9%87%91%E7%85%9C%E5%9F%8E&useragent=&latitude=-1&longitude=-1
 ```

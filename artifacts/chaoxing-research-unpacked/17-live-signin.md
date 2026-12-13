@@ -1,7 +1,7 @@
 # 17 · 签到实时链路实测（live sign-in）
 
 > 实测时间：2026-12-10 21:20–21:36（Windows，Python 3.14.10 + requests 2.34.2）
-> 实测账号：fid=2676，uid=466941384（cookie 见 live/cookie.txt）
+> 实测账号：fid=2676，uid=<REDACTED_UID>（cookie 见 live/cookie.txt）
 > 证据目录：docs/chaoxing-research/live/raw/
 > 本文与 08-signin-deep.md 冲突处一律以本文实测为准，冲突清单见 §6.6。
 
@@ -34,7 +34,7 @@
 结论：
 
 - 服务端按 courseId_classId 定位班级活动集，缺一不可；500 是参数缺失的固定表达，不是网络抖动 —— 实现里 500 不能当瞬时错误重试，必须直接跳过该课程对。
-- 响应 data.ext._from_ = <courseId>_<classId>_<uid>_<32hex>（实测 245917342_159524703_466941384_8f4877e7f0a5ac54af0a33cd5875258b），可校验本次查询与目标班级是否一致。
+- 响应 data.ext._from_ = <courseId>_<classId>_<uid>_<32hex>（实测 245917342_159524703_<REDACTED_UID>_<REDACTED_ENC>），可校验本次查询与目标班级是否一致。
 - showNotStartedActive 对返回集无影响，无法借此拿到未开始/进行中活动。
 
 ### 1.2 课程对来源与节奏
@@ -92,7 +92,7 @@ is_running = (str(act.get('status')) != '2')  # status==2 已结束；非 2 视�
 ### 1.6 本轮轮询实测输出（节选）
 
 ```
-[*] uid=466941384 fid=2676 课程对 19 组
+[*] uid=<REDACTED_UID> fid=2676 课程对 19 组
   [00] 224451327/154953027 http=200 acts=0  running=0
   [00] 245917342/158038979 http=200 acts=2  running=0
   [00] 266766589/153815882 http=200 acts=59 running=0
@@ -125,7 +125,7 @@ https://mobilelearn.chaoxing.com/newsign/preSign
   &activePrimaryId=7000188645866
   &general=1&sys=1&ls=1&appType=15
   &tid=
-  &uid=466941384
+  &uid=<REDACTED_UID>
   &ut=s
 ```
 
@@ -156,7 +156,7 @@ GET /pptSign/analysis2?DB_STRATEGY=RANDOM&code=38d433bc9f1e949ff879215296b30b85
 ```
 GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax
   ?activeId=7000188645866
-  &uid=466941384
+  &uid=<REDACTED_UID>
   &fid=2676
   &courseId=245917342
   &classId=158038979

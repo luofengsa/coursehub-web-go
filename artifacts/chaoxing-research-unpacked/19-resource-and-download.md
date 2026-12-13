@@ -1,6 +1,6 @@
 # 19 · 超星学习通「资料下载 / 云盘 / 文档预览 / 附件」全链路实测
 
-> 实测环境：账号 uid=`466941384`、fid=`2676`；Cookie 取自 `live/cookie.txt`；pan-yz 令牌 `_token=d336d7f0bcffdfeffe7e2ee3a2275c23`。
+> 实测环境：账号 uid=`<REDACTED_UID>`、fid=`2676`；Cookie 取自 `live/cookie.txt`；pan-yz 令牌 `_token=d336d7f0bcffdfeffe7e2ee3a2275c23`。
 > 所有结论均有 `live/raw_res/` 下的原始响应落地，脚本为 `live/probe_res1.py … probe_res25.py`。
 > 采集时间：2026-12-10（页面/JS 版本号 `202612030001`）。
 
@@ -55,7 +55,7 @@ GET https://pan-yz.chaoxing.com/api/token/uservalid
 {"result":true,"_token":"d336d7f0bcffdfeffe7e2ee3a2275c23"}
 ```
 
-> 这个 token 与 uid 绑定；云盘页面内联同名变量（`raw_res/02_panyz_root.txt`：`var _token`、`currentPuid="466941384"`、`currentFid="2676"`）。
+> 这个 token 与 uid 绑定；云盘页面内联同名变量（`raw_res/02_panyz_root.txt`：`var _token`、`currentPuid="<REDACTED_UID>"`、`currentFid="2676"`）。
 
 ---
 

@@ -14,9 +14,9 @@
 
 本工作区已有两份核心盘点（均已在本机核实存在）：
 
-- `D:\Docker\git clone\coursehub-web-go\docs\chaoxing-protocols\00-学习通协议总档.md`：较长的一手/源码混合总档，含认证体系全景、视频上报签名、风控字段、实现现状。
-- `D:\Docker\git clone\coursehub-web-go\docs\chaoxing-protocols\01-public-api-inventory.md`：公开网络协议/接口清单，含约 100 条接口，来源为 GitHub 开源项目与抓包笔记（S1–S12），标注为 untrusted 事实资料。
-- `D:\Docker\git clone\coursehub-web-go\docs\PROTOCOLS.md`：已确认协议（本地存档），来源为参考项目源码 + 本机实测 + 记忆结论；重点记录登录、课程、刷课上报、答题。
+- `<PROJECT_ROOT>\docs\chaoxing-protocols\00-学习通协议总档.md`：较长的一手/源码混合总档，含认证体系全景、视频上报签名、风控字段、实现现状。
+- `<PROJECT_ROOT>\docs\chaoxing-protocols\01-public-api-inventory.md`：公开网络协议/接口清单，含约 100 条接口，来源为 GitHub 开源项目与抓包笔记（S1–S12），标注为 untrusted 事实资料。
+- `<PROJECT_ROOT>\docs\PROTOCOLS.md`：已确认协议（本地存档），来源为参考项目源码 + 本机实测 + 记忆结论；重点记录登录、课程、刷课上报、答题。
 
 ### 1. 登录协议（账号密码 / 二维码）
 

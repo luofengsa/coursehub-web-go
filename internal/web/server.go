@@ -541,10 +541,13 @@ func (s *Server) verifyAccounts() []map[string]interface{} {
 	return items
 }
 
+// updateRepo 更新检查的 GitHub 仓库（构建时可用 -ldflags "-X coursehub/internal/web.updateRepo=..." 覆盖）。
+var updateRepo = "qzuser/coursehub-web-go"
+
 func (s *Server) checkUpdate() map[string]interface{} {
 	const cur = "1.0.0"
 	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/qzuser/coursehub/releases/latest", nil)
+	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
 	if err != nil {
 		return core.M("ok", false, "message", err.Error(), "current", cur)
 	}

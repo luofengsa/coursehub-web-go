@@ -50,4 +50,4 @@
 
 ## 回滚证明
 
-工作目录 `D:\Docker\git clone\coursehub-web-go` 不是 Git 仓库（`git status` 返回 `fatal: not a git repository`）。本次只新增上述两个文件，未修改其他文件；回滚只需删除这两个文件即可，不触碰其他文件。
+工作目录 `<PROJECT_ROOT>` 不是 Git 仓库（`git status` 返回 `fatal: not a git repository`）。本次只新增上述两个文件，未修改其他文件；回滚只需删除这两个文件即可，不触碰其他文件。

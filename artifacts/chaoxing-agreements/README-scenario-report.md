@@ -56,4 +56,4 @@
 
 ## 回滚证明
 
-本次仅在 artifacts/chaoxing-agreements/ 下新增产物，未修改或删除其他文件。工作目录 D:\Docker\git clone\coursehub-web-go 不是 Git 仓库（git status 返回 fatal: not a git repository）。回滚只需删除 artifacts/chaoxing-agreements 目录即可；此前 artifacts/chaoxing-user-agreement-2026-12-10.* 三个文件保持不变。
+本次仅在 artifacts/chaoxing-agreements/ 下新增产物，未修改或删除其他文件。工作目录 <PROJECT_ROOT> 不是 Git 仓库（git status 返回 fatal: not a git repository）。回滚只需删除 artifacts/chaoxing-agreements 目录即可；此前 artifacts/chaoxing-user-agreement-2026-12-10.* 三个文件保持不变。

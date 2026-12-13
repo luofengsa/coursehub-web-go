@@ -1,7 +1,7 @@
 # 学习通（超星）Web 端与移动端协议底层机制——认证 / 签名 / 加密 / Token / 二维码 / 视频进度上报
 
 > 文档编号：02 · 调研日期：2026-12-10 · 调研人：cx-mechanisms（子代理）
-> 目标：挖掘**当前项目 `D:\Docker\git clone\coursehub-web-go` 已有机制之外**的东西。已有机制的权威盘点见同目录 [03-existing-baseline.md](03-existing-baseline.md) 与仓库根 [../PROTOCOLS.md](../PROTOCOLS.md)，本文不重复抄写，只在必要时对照，重点是**新证据、新机制、新接口、新字段、新分支**。
+> 目标：挖掘**当前项目 `<PROJECT_ROOT>` 已有机制之外**的东西。已有机制的权威盘点见同目录 [03-existing-baseline.md](03-existing-baseline.md) 与仓库根 [../PROTOCOLS.md](../PROTOCOLS.md)，本文不重复抄写，只在必要时对照，重点是**新证据、新机制、新接口、新字段、新分支**。
 >
 > **证据等级说明**
 > - **[一手·页面源码]** = 本次直接 `web_fetch` 官方线上页面 / JS 得到，逐字可核对，可信度最高。

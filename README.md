@@ -101,7 +101,13 @@ $env:CX_BRUSH_SCAN="1"; go test ./internal/platform/ -run TestLiveBrushChaoxing 
 $env:CX_BRUSH_COURSE="4"; $env:CX_BRUSH_LIMIT="1"; go test ./internal/platform/ -run TestLiveBrushChaoxing -v  # 刷指定课 1 个章节
 ```
 
-门控变量：`CX_BRUSH_COURSE`(课程序号)、`CX_BRUSH_DRYRUN=1`(只展开任务点)、`CX_BRUSH_LIMIT`(最多刷几章)、`CX_SCAN_N`(扫描前 N 门)。⚠️ 刷课会真实修改账号进度。
+门控变量：`CX_SLUG`(档案名，默认 default)、`CX_BRUSH_COURSE`(课程序号)、`CX_BRUSH_DRYRUN=1`(只展开任务点)、`CX_BRUSH_LIMIT`(最多刷几章)、`CX_SCAN_N`(扫描前 N 门)。⚠️ 刷课会真实修改账号进度。
+
+## 隐私与脱敏
+
+- 本仓库已脱敏：协议研究产物中的账号 uid、姓名、学号、Cookie 片段、IP、令牌、本地绝对路径均已替换为 `<REDACTED_*>` 占位符。
+- 真实配置（`web-data/config.ini`，含 API key / 题库 token）和登录态（`profiles/`）、题库缓存（`shared/`）均通过 `.gitignore` 排除，不在版本库中。
+- 集成测试默认跳过，只有显式设置 `CX_*` 环境变量才会连接真实平台；请自行保管 cookie 与 token，不要提交。
 
 ## 说明
 

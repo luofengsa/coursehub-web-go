@@ -1,6 +1,6 @@
 # XueXiTong-Plus 协议对比与修复报告 · 2026-12-12
 
-> 参考权威：`D:\Docker\git clone\XueXiTong-Plus`（本地克隆，api/base.py 2253 行等）
+> 参考权威：XueXiTong-Plus 项目本地克隆（api/base.py 2253 行等）
 > 原则：**真实回执 > 权威参考源码 > 协议文档**。参考项目过时的地方按真实实测保留。
 
 ## 一、已修复（与参考不符且确凿）

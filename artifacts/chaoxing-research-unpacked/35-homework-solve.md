@@ -1,4 +1,4 @@
-证据时间 2026-12-10，uid=466941384 fid=2676
+证据时间 2026-12-10，uid=<REDACTED_UID> fid=2676
 
 # 35 · 学习通「做题（作业）」全链路协议取证
 
@@ -78,7 +78,7 @@
 | 15 | `workTimesEnc` | 空 | **重做次数票**（第 N 次重做才有值，JS `$("#workTimesEnc").val(enc)` 赋值） | 首做为空合法 |
 | 16 | `answertype<qid>` | answertype215422845=4 | **逐题类型码**（每题一个隐藏域，name 动态拼接） | 缺失 → 类型判定失败 |
 
-同页还有 12 个**不带 name** 的辅助隐藏域（不进 serialize，仅供 JS/上传 SDK）：`workObj=false`、`uploadTimeStamp=1796911142130`、`userId=466941384`、`uploadUid=466941384`、`uploadEnc=efe4ae7e78f26a110698b2c5e1baeb7f`、`uploadtype=work`、`creatorId=567514089`、`enc=38b027c71bc2feb09cee8bf4248dceb8`(per-work 票)、`matchEnc=2600def688dac3addd699e24b46d29c7`、`submitStep=1`、`cfid=2676`、`totalQuestionNum`(与 #10 同)。
+同页还有 12 个**不带 name** 的辅助隐藏域（不进 serialize，仅供 JS/上传 SDK）：`workObj=false`、`uploadTimeStamp=1796911142130`、`userId=<REDACTED_UID>`、`uploadUid=<REDACTED_UID>`、`uploadEnc=efe4ae7e78f26a110698b2c5e1baeb7f`、`uploadtype=work`、`creatorId=567514089`、`enc=38b027c71bc2feb09cee8bf4248dceb8`(per-work 票)、`matchEnc=2600def688dac3addd699e24b46d29c7`、`submitStep=1`、`cfid=2676`、`totalQuestionNum`(与 #10 同)。
 
 ### 3.2 form action 的 query 参数（与 body 双写）
 

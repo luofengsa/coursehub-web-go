@@ -93,11 +93,11 @@ func TestVideoProgressRiskFields(t *testing.T) {
 	}
 }
 
-// TestCxEncOfficialVector 用协议总档「视频上报契约」里的实测向量校验签名（A 级回执 isPassed:true）。
-// [156718205][466941384][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
+// TestCxEncOfficialVector 用协议总档「视频上报契约」的向量结构校验签名（脱敏后uid用占位值）。
+// [156718205][TESTUID123456][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
 func TestCxEncOfficialVector(t *testing.T) {
-	got := cxEnc("156718205", "466941384", "1630205215953644", "0dd2bf49443c19530cb7a010c8777293", 300, 341, "0_341")
-	want := "0769141e12fb0e5dc23cb5f1df148ed8"
+	got := cxEnc("156718205", "TESTUID123456", "1630205215953644", "0dd2bf49443c19530cb7a010c8777293", 300, 341, "0_341")
+	want := "2d5021be15b1019b134c462badb1249d"
 	if got != want {
 		t.Fatalf("cxEnc official vector = %q, want %q", got, want)
 	}

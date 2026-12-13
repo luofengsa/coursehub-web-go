@@ -1,6 +1,6 @@
 # 09 · 登录态建立与课程链路协议报告（超星 / coursehub-web）
 
-> 只读研究产物。本报告的全部结论来自 **本会话真实扫码登录后的认证态抓取**（账号 fid=2676、_uid=466941384），
+> 只读研究产物。本报告的全部结论来自 **本会话真实扫码登录后的认证态抓取**（账号 fid=2676、_uid=<REDACTED_UID>），
 > 原始流量与脚本保存在 `docs/chaoxing-research/live/`，未改动 `rust/`。
 > 凡是未跑通、未验证、未取到的，一律写 **未取得**，不做推测性补全。
 
@@ -28,7 +28,7 @@
 
 ### 0.3 时间基准
 
-所有时间为毫秒时间戳原值，不做时区换算。登录签发时刻 `loginTime=1796908720502`，
+所有时间为毫秒时间戳原值，不做时区换算。登录签发时刻 `loginTime=<REDACTED_TS>`，
 扫码状态快照 `ts=1796908668`；本会话抓取集中在同一小时内完成，因此“同日两次不同 enc”的结论成立（见 §4.3）。
 
 ---
@@ -96,18 +96,18 @@ A 级实测实现：`live/_qrlogin.py:1-116`。
 
 | 键 | 实测值（截断） | 作用 | 等级 |
 |---|---|---|---|
-| `JSESSIONID` | `6EEE83A025F358686FB486D05E7E4745` | 各子域会话主键；登录态校验的第一层 | A（存在）/C（作用） |
+| `JSESSIONID` | `<REDACTED_SESSION>` | 各子域会话主键；登录态校验的第一层 | A（存在）/C（作用） |
 | `route` | `52ffa9af7a380e114204ed76732d509c` | 网关粘滞路由；缺它可能命中未持有会话的节点 | A（存在）/C（作用） |
 | `fid` | `2676` | 学校/租户 ID；activelist 等接口的必填参数 | A |
-| `_uid` | `466941384` | 用户 ID（字符串）；activelist 回填 `_from_` 的组成部分 | A |
-| `UID` | `466941384` | 同上，另一套命名 | A |
-| `_d` | `1796908720501` | 登录时间戳（与 `p_auth_token.loginTime` 同刻） | A（值一致）/C（用途） |
+| `_uid` | `<REDACTED_UID>` | 用户 ID（字符串）；activelist 回填 `_from_` 的组成部分 | A |
+| `UID` | `<REDACTED_UID>` | 同上，另一套命名 | A |
+| `_d` | `<REDACTED_TS>` | 登录时间戳（与 `p_auth_token.loginTime` 同刻） | A（值一致）/C（用途） |
 | `vc3` | `ecbgD3e%2BkDGGjsJQW...`（URL 编码） | **登录态硬门槛**：passport 签发的核心票据 | A（存在）/B（门槛，见 §2.2） |
 | `uf` | `da0883eb5260...`（长十六进制） | 设备/指纹类票据 | A（存在）/C |
 | `cx_p_token` | `f376e82589c94caecb5d88954b1bc3a3` | 超星 pass 侧令牌 | A/C |
-| `p_auth_token` | `eyJhbGciOiJIUzI1NiIs...` | JWT；payload 明文为 `{"uid":"466941384","loginTime":1796908720502,"exp":1797513520}` | A |
+| `p_auth_token` | `<REDACTED_JWT>` | JWT；payload 明文为 `{"uid":"<REDACTED_UID>","loginTime":<REDACTED_TS>,"exp":<REDACTED_TS>}` | A |
 | `xxtenc` | `59372db5bb434049358c5bcc0f9a5a59` | 学习通端票据 | A/C |
-| `DSSTASH_LOG` | `C_38-UN_1462-US_466941384-T_1796908720502` | 埋点；内嵌 uid 与登录时刻 | A |
+| `DSSTASH_LOG` | `C_38-UN_1462-US_<REDACTED_UID>-T_<REDACTED_TS>` | 埋点；内嵌 uid 与登录时刻 | A |
 | `source` | `""` | 登录来源，空串 | A |
 | `spaceFid` / `spaceFidEnc` | `2676` / `68CC7B74...` | 空间/机构标识（明文 + 加密） | A/C |
 | `spaceRoleId` / `siteRole` / `roleEnc` | `3` / `3` / `161C92D4...` | 角色：3 = 学生视角（与“学生课程列表可读”一致） | A（值）/C（语义） |
@@ -198,7 +198,7 @@ GET https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=245917342&cla
 | 字段 | 实测值（课程 245917342 / 班级 159524703） | 后续用途 | 证据 |
 |---|---|---|---|
 | `enc` | `33045658f329007b9bf06896675e4e3b` | 请求 `studentcourse`（实测可用） | :201 |
-| `oldenc` | `8f4877e7f0a5ac54af0a33cd5875258b` | **章节页 `studentstudy` 的真实凭证**（见 §6） | :202 |
+| `oldenc` | `<REDACTED_ENC>` | **章节页 `studentstudy` 的真实凭证**（见 §6） | :202 |
 | `workEnc` | `0e5ea34ec2dc64ea70aed4e0f273f0fe` | 作业列表必需 | :206 |
 | `examEnc` | `332629f350e7247b6828dfaab69d252f` | 考试列表（实测仍失败，见 §8.2） | :207 |
 | `enc2` | `bcc60727cce70d869ee5efc77d25dea3` | 作业列表可选；考试列表配合项 | :210 |
@@ -216,7 +216,7 @@ GET https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=245917342&cla
 | 字段 | 第一次（`a3_coursepage.html`） | 第二次（`deep_index.json`） | 结论 |
 |---|---|---|---|
 | `enc` | `33045658f329007b9bf06896675e4e3b` | `7d67fdd4444a3193c8d6ae2d4a655743` | **每次页面加载重新签发** |
-| `oldenc` | `8f4877e7f0a5ac54af0a33cd5875258b` | 第二次未抓（deep.py 未解析该字段） | 当次页面取值 |
+| `oldenc` | `<REDACTED_ENC>` | 第二次未抓（deep.py 未解析该字段） | 当次页面取值 |
 | `workEnc` | `0e5ea34ec2dc64ea70aed4e0f273f0fe` | `0e5ea34ec2dc64ea70aed4e0f273f0fe` | **课程级稳定** |
 | `examEnc` | `332629f350e7247b6828dfaab69d252f` | `332629f350e7247b6828dfaab69d252f` | **课程级稳定** |
 
@@ -272,7 +272,7 @@ re.finditer(r"toOld\('(\d+)'\s*,\s*'(\d+)'\s*,\s*'(\d+)'\s*,\s*(\d+)\)", html)
 
 ```javascript
 function toOld(courseid, knowledgeId, clazzid, hidetype) {
-    var enc = "8f4877e7f0a5ac54af0a33cd5875258b";   // ← 硬编码常量
+    var enc = "<REDACTED_ENC>";   // ← 硬编码常量
     var referUrl = mooc1Domain + "/mycourse/studentstudy?chapterId=" + knowledgeId
         + "&courseId=" + courseid + "&clazzid=" + clazzid + "&cpi=" + cpi
         + "&enc=" + enc + "&mooc2=1" + "&hidetype=" + hidetype
@@ -281,7 +281,7 @@ function toOld(courseid, knowledgeId, clazzid, hidetype) {
 }
 ```
 
-这个常量 **等于课程主页的 `oldenc`**（`8f4877e7f0a5ac54af0a33cd5875258b`，§4.2），
+这个常量 **等于课程主页的 `oldenc`**（`<REDACTED_ENC>`，§4.2），
 **不等于** 同页的 `enc`（`33045658…`）。也就是说：
 
 > 章节目录页把“进入章节”所需的令牌直接写死在前端 JS 里，
@@ -306,7 +306,7 @@ GET https://mooc1.chaoxing.com/mycourse/studentstudy
 |---|---|---|---|---|
 | `33045658f329007b9bf06896675e4e3b` | 主页 `enc` | 200 | 791 | `enc校验失败`（`live/raw/t_study_enc.html`） |
 | `7d67fdd4444a3193c8d6ae2d4a655743` | 主页 `enc`（另一时刻） | 200 | 791 | 同上（`live/deep_index.json` 全部 `chapter_tasks` 因此为空） |
-| `8f4877e7f0a5ac54af0a33cd5875258b` | 主页 `oldenc` = toOld 常量 | 200 | **151509** | 正常章节页（`live/raw/t_study_oldenc.html`） |
+| `<REDACTED_ENC>` | 主页 `oldenc` = toOld 常量 | 200 | **151509** | 正常章节页（`live/raw/t_study_oldenc.html`） |
 | 同上 + `ut=s` | 追加参数 | 200 | 151512 | 内容一致（+3 B 为参数回显差异） |
 
 这是本报告最重要的一组负对照：**用 `enc` 会“200 + 791 B 的伪成功”**，
@@ -391,7 +391,7 @@ Cookie: <登录态>
 
 响应外壳（A）：`{"result":1,"msg":...,"data":{...},"errorMsg":...}`；
 `data` = `{ ext: {...}, readingDuration: <num>, activeList: [...] }`，其中
-`ext._from_ = "245917342_159524703_466941384_8f4877e7f0a5ac54af0a33cd5875258b"`
+`ext._from_ = "245917342_159524703_<REDACTED_UID>_<REDACTED_ENC>"`
 （= courseid_classid_uid_**oldenc**，与服务端认定为“该用户在该班的凭证”一致，A）。
 
 ### 7.2 活动字段

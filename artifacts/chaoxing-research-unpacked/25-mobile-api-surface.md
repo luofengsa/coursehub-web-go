@@ -1,4 +1,4 @@
-证据时间 2026-12-10，账号 uid=466941384 fid=2676
+证据时间 2026-12-10，账号 uid=<REDACTED_UID> fid=2676
 
 # 25 · 移动端 API 面全量测绘（mobilelearn /v2/apis/** + mooc2-ans + App 专用域）
 
@@ -214,10 +214,10 @@ serviceDomainScript 是官方域名总表（3392 B），本次落盘 raw_mobile/
 |---|---|---|---|
 | fid | 几乎全部 | 学校 id=2676；**必填** | activelist 只给 fid → 500/224（22:04） |
 | courseId + classId | active、class、sign、chapter | **必须成对、非空、纯数字** | courseId=abc → 500/224；空串 → 500（18 号） |
-| courseId=999999999（不存在但合法） | activelist | **不报错**，返回空列表 | 200 / 166，ext._from="999999999_159524703_466941384_46f6..." |
+| courseId=999999999（不存在但合法） | activelist | **不报错**，返回空列表 | 200 / 166，ext._from="999999999_159524703_<REDACTED_UID>_46f6..." |
 | activeId | active/*、feedback、ppt、answer、taskStu | 活动主键（如 7000179669668 / 7000188645866） | answer/stuAnswer 缺 → 200/67 "活动不能为空" |
 | activePrimaryId | pptSign/preSign、newsign/preSign | 通常等于 activeId；克隆活动时不同 | — |
-| uid | 签到、云盘、状态回写 | 本人 466941384 | — |
+| uid | 签到、云盘、状态回写 | 本人 <REDACTED_UID> | — |
 | liveId | live/info | 直播主键 | 不存在 → 200/70，data:null 但仍 result:1 |
 | noticeId | notice/getUuid | 通知 id | 无效 → 200/58 "已删除" |
 | chapterId | chapter/getChapterUrl | 章节主键 | 缺失 → 500 或 404 |
@@ -236,7 +236,7 @@ serviceDomainScript 是官方域名总表（3392 B），本次落盘 raw_mobile/
 
 | # | 请求 | 回执 |
 |---|---|---|
-| 1 | GET /v2/apis/active/student/activelist?fid=2676&courseId=245917342&classId=159524703 | 200 / 556 B {"result":1,"msg":null,"data":{"ext":{"_from_":"245917342_159524703_466941384_8f4877e7f0a5ac54af0a33cd5875258b"... |
+| 1 | GET /v2/apis/active/student/activelist?fid=2676&courseId=245917342&classId=159524703 | 200 / 556 B {"result":1,"msg":null,"data":{"ext":{"_from_":"245917342_159524703_<REDACTED_UID>_<REDACTED_ENC>"... |
 | 2 | POST 同上 | 405 / 238 B {"timestamp":...,"status":405,"error":"Method Not Allowed","exception":"org.springframework.web.HttpRequestMethodNotSupportedException","message":"Request method 'POST' not supported","path":"/v2/apis/active/student/activelist"} |
 | 3 | GET /v2/apis/active/getPPTActiveInfo?activeId=7000188645866 | 200 / 2469 B {"result":1,"msg":"success","data":{"fid":null,"bsid":null,"locationTe... |
 | 4 | GET /v2/apis/feedback/getFeedbackInfo?activeId=7000188645866 | 200 / 2368 B {"result":1,"msg":"获取成功","data":{"pptActive":{"id":7000188645866,"name":"手势签到","activeType"... |

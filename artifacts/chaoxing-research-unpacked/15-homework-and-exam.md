@@ -1,6 +1,6 @@
 # 15 · 作业与考试全链路接口实测（Homework & Exam）
 
-> 实测账号：fid=2676 / _uid=466941384（Cookie 见 `live/cookie.txt`）
+> 实测账号：fid=2676 / _uid=<REDACTED_UID>（Cookie 见 `live/cookie.txt`）
 > 实测时间：2026-12-10
 > 状态码与字节数全部为**真实响应**；证据分级：**A**=实测拿到真实数据页/JSON，**B**=实测拿到错误页/边界响应 + JS 静态佐证，**C**=仅静态 JS/页面推断。
 > 可复跑脚本：`live/_hw2.py`、`_hw4.py`…`_hw21.py`；原始响应：`live/raw/*`；结构化证据：`live/hw_exam_evidence_work.json`、`live/hw_exam_evidence_exam.json`、`live/hw_exam_scan.json`。
@@ -298,7 +298,7 @@ courseId=266935526&classId=154264698&cpi=567514089&workRelationId=59390542
 `GET /exam-ans/exam/test/examcode/examnotes?courseId=268085255&classId=157216377&examId=11208038&cpi=567514089` → 200 / 32235B，正文「交卷成功」，含：
 
 ```text
-姓名=金煜城  学号=2607230118
+姓名=<REDACTED_NAME>  学号=<REDACTED_STUDENT_ID>
 领取时间 2026-11-15 19:43   提交时间 19:50   考试用时 6 分钟   提交方式=学生交卷
 隐藏域 answerId=171093110   examRelationId=11208038
 「查看试卷详情」= 经 /exam-ans/mycourse/transfer 包装的 reVersionPaperMarkContentNew
