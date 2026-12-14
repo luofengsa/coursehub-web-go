@@ -217,6 +217,18 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 			}
 			continue
 		}
+		// AI 智课（kg-ai-run 协议，区别于 polymas）：知识点树→资源→视频上报。
+		// StudyFlow 可靠性规则：未确认完成的资源要报错，不假报完成。
+		if row.Extra["kind"] == "ai" {
+			if err := s.brushAICourse(row, cb); err != nil {
+				s.debug("warn", row.Name+"："+err.Error())
+				s.emit("brush", "err", row.Name+" AI智课刷课失败："+err.Error())
+				failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
+			} else {
+				s.emit("brush", "ok", row.Name+" AI智课刷课完成")
+			}
+			continue
+		}
 		rac := row.Extra["rac"]
 		recruitID := row.Extra["recruitId"]
 		cid := row.Extra["courseId"]

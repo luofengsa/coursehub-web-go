@@ -20,6 +20,9 @@ const (
 	zhsHIKE     = "https://hikeservice.zhihuishu.com"
 	zhsPASSPORT = "https://passport.zhihuishu.com"
 	zhsHOMEWORK = "https://studentexam-api.zhihuishu.com"
+	zhsAI       = "https://kg-ai-run.zhihuishu.com"      // AI 智课（知识点/资源/视频上报）
+	zhsAITask   = "https://kg-run-student.zhihuishu.com" // AI 智课任务/掌握度
+	zhsNEWBASE  = "https://newbase.zhihuishu.com"        // initVideo 模拟播放
 	polymasHost = "https://cloudapi.polymas.com"
 	polymasAPI  = polymasHost + "/student-course/student/index/teacherQueryStudentCourse"
 
@@ -484,8 +487,12 @@ func (s *Zhs) listAi() ([]core.CourseRow, error) {
 		return out, err
 	}
 	o := core.JObj(core.Parse(r.Body))
-	if c := core.JNum(o, "code", -1); c != 0 {
-		return out, fmt.Errorf("AI code=%d", c)
+	// 兼容两种成功判据：新响应 {"status":"200","rt":[...]}，旧响应 {"code":0,"rt":[...]}。
+	// 之前只读 code（不存在→-1）导致把"请求成功但无 AI 课程"误判为失败。
+	c := core.JNum(o, "code", -1)
+	statusOK := core.JStr(o, "status") == "200" || core.JStr(o, "status") == "0"
+	if c != 0 && !statusOK {
+		return out, fmt.Errorf("AI code=%d status=%s", c, core.JStr(o, "status"))
 	}
 	for _, item := range core.JArr(o["rt"]) {
 		c := core.JObj(item)
@@ -494,7 +501,13 @@ func (s *Zhs) listAi() ([]core.CourseRow, error) {
 			name = "(未命名)"
 		}
 		cid := strconv.Itoa(core.JNum(c, "courseId", 0))
-		out = append(out, core.CourseRow{Platform: "zhs", Key: cid, Name: "[AI] " + name, Status: "AI 智课，暂不统计"})
+		cls := strconv.Itoa(core.JNum(c, "classId", 0))
+		key := cid
+		if cls != "" && cls != "0" {
+			key = cid + ":" + cls // 同名课程不同班级用组合 key 区分，避免串班
+		}
+		out = append(out, core.CourseRow{Platform: "zhs", Key: key, Name: "[AI] " + name, Status: "AI 智课",
+			Extra: map[string]string{"kind": "ai", "courseId": cid, "classId": cls}})
 	}
 	return out, nil
 }
