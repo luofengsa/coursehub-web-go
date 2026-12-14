@@ -31,8 +31,7 @@ const PAGES = [
 
 /** 页面级账号选择：默认跟随全局账号（''=未指定），可在页面内临时覆盖 */
 function accountPicker(page, onchange){
-  const has=Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page);
-  const cur=has?window['pageAccount_'+page]:(selectedAccount||'');
+  const cur=pageAcc(page); // 默认「全部账号」，与加载逻辑一致
   return `<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
     <div class="row wrap" style="gap:10px">
       <b>选择账号</b>
@@ -44,8 +43,10 @@ function accountPicker(page, onchange){
     </div></div>`;
 }
 function pageAcc(page){
+  // 课程/作业页默认按「全部账号」聚合，只有用户显式选了具体账号才返回该 slug。
+  // 之前回退到 selectedAccount（右上角全局账号）会导致默认只查单个账号、缓存空时显示"没有课程"。
   if(Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page)) return window['pageAccount_'+page];
-  return selectedAccount||'';
+  return '';
 }
 /** 状态保留：把每页筛选值存 localStorage，切页面回来恢复 */
 function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, value); }catch(e){} }
@@ -73,6 +74,24 @@ function renderNav(){
   $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${esc(ic)}</span><span>${esc(t)}</span></button>`).join('');
   const p = PAGES.find(x=>x[0]===current);
   $('title').textContent = p[1]; $('subtitle').textContent = p[3];
+  // 右侧悬浮操作条：作业页/课程页显示，其它页隐藏；按页面切换主按钮文案。
+  const fab=$('hwFab'), fm=$('fabMain');
+  const show=(current==='homework'||current==='courses');
+  if(fab) fab.classList.toggle('show', show);
+  if(fm){
+    if(current==='homework'){ fm.innerHTML='📤 提交作业 <span class="fab-badge" id="hwFabCount" style="display:none">0</span>'; fm.title='提交勾选的作业'; }
+    else if(current==='courses'){ fm.innerHTML='▶ 批量刷课 <span class="fab-badge" id="hwFabCount" style="display:none">0</span>'; fm.title='批量刷勾选的课程'; }
+  }
+  updateFabCount();
+}
+// 悬浮主按钮按当前页分派动作。
+function fabPrimary(){ if(current==='courses') queueBrushBatch(); else doHomework(); }
+// 更新悬浮按钮上的勾选数徽标（作业 .hck / 课程 .cchk）。
+function updateFabCount(){
+  const sel=current==='courses'?'.cchk:checked':'.hck:checked';
+  const n=document.querySelectorAll(sel).length;
+  const b=$('hwFabCount'); if(!b) return;
+  b.textContent=n; b.style.display=n>0?'grid':'none';
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
@@ -115,23 +134,51 @@ async function pageDashboard(){
 }
 function renderProgCard(items){
   const el=$('progCard'); if(!el)return;
-  const t=items.find(x=>x.status==='running')||items[0];
-  if(!t){el.innerHTML='<h3>进度总览</h3><div class="empty">开始刷课或做作业后，这里实时显示进度与答题预览。</div>';return;}
+  // 显示所有活跃任务（running/queued），多账号并行时每个账号各自一块进度。
+  // 关键：按 created/id 稳定排序 + 复用 DOM 节点，避免 sync.Map 乱序和整块重建导致卡片跳来跳去。
+  // 只显示仍在运行/排队的任务；已结束（done/failed/cancelled）的一律不显示。
+  const shown=(items||[]).filter(x=>x.status==='running'||x.status==='queued');
+  shown.sort((a,b)=>(a.created||0)-(b.created||0) || String(a.id||'').localeCompare(String(b.id||'')));
+  if(!shown.length){
+    if(el.dataset.state!=='empty'){ el.innerHTML='<h3>进度总览</h3><div class="empty">开始刷课或做作业后，这里实时显示进度与答题预览。</div>'; el.dataset.state='empty'; }
+    return;
+  }
+  if(el.dataset.state!=='list'){
+    el.innerHTML='<h3 style="margin:0 0 8px">进度总览</h3><div id="progList"></div>'; el.dataset.state='list';
+  }
+  const list=$('progList'); if(!list) return;
+  const ids=shown.map(t=>String(t.id||''));
+  [...list.children].forEach(ch=>{ if(!ids.includes(ch.dataset.tid)) ch.remove(); });
+  shown.forEach((t,i)=>{
+    const tid=String(t.id||'');
+    let card=list.querySelector('[data-tid="'+CSS.escape(tid)+'"]');
+    if(!card){ card=document.createElement('div'); card.dataset.tid=tid; list.appendChild(card); }
+    card.innerHTML=renderProgCardOne(t,shown.length>1);
+    if(list.children[i]!==card) list.insertBefore(card,list.children[i]||null);
+  });
+}
+function renderProgCardOne(t,multi){
   const vs=(t.videos||[]).filter(v=>v.pct<100&&Date.now()-(v.ts||0)<20000);
   const wp=t.workPreview;
-  let h=`<div class="row spread"><h3 style="margin:0">进度总览</h3><span class="tag hi">${esc(t.status)}</span></div><div class="small muted" style="margin-top:6px">${esc(t.name||'')} ${esc(t.message||'')}</div>
-    <div class="bar" style="margin:8px 0"><i style="width:${t.progress||0}%"></i></div><div class="small muted">${t.progress||0}%</div>`;
+  const hasWp=wp&&((wp.questions&&wp.questions.length)||wp.title||wp.phase);
+  // 刷课场景：用视频自身进度作为主进度条，避免单线程压缩后的百分比看起来像 0%。
+  const mainPct=vs.length?Math.round(vs.reduce((a,v)=>a+(v.pct||0),0)/vs.length):(t.progress||0);
+  let h=`<div class="row spread"><b>${multi?`👤 ${esc(t.account||'当前账号')} · `:''}${esc(t.name||'')}</b><span class="tag hi">${esc(t.status)}</span></div><div class="small muted" style="margin-top:6px">${esc(t.message||'')}</div>
+    <div class="bar" style="margin:8px 0"><i style="width:${mainPct}%"></i></div><div class="small muted">${mainPct}%</div>`;
   if(vs.length) h+=`<div style="margin-top:10px"><div class="small muted">并发视频（${vs.length} 路）</div>${vs.map(v=>`<div style="margin:6px 0"><div class="small muted">${esc(v.name)} ${Math.round(v.pct||0)}% · ${v.played||0}s/${v.duration||0}s</div><div class="bar"><i style="width:${v.pct||0}%"></i></div></div>`).join('')}</div>`;
-  if(wp){ const qs=(wp.questions||[]).slice(0,8); h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px"><div class="small muted">答题预览：${esc(wp.title||'')} · ${esc(wp.phase||'')} (${wp.total||0}题)</div>${qs.map(q=>`<div style="margin:5px 0;padding:5px;background:var(--surface);border-radius:6px"><div class="small">${esc(q.title||'')}</div><div class="small muted">→ ${esc(q.answer||'待答')}</div></div>`).join('')}</div>`; }
-  el.innerHTML=h;
+  if(hasWp){ const qs=(wp.questions||[]).slice(0,8); h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px"><div class="small muted">答题预览：${esc(wp.title||'')} · ${esc(wp.phase||'')} (${wp.total||0}题)</div>${qs.map(q=>`<div style="margin:5px 0;padding:5px;background:var(--surface);border-radius:6px"><div class="small">${esc(q.title||'')}</div><div class="small muted">→ ${esc(q.answer||'待答')}</div></div>`).join('')}</div>`; }
+  return multi?`<div class="card" style="margin:8px 0;padding:10px;border:1px solid var(--stroke);border-radius:8px">${h}</div>`:h;
 }
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
 let PLAT_STATUS=[];  // 验证结果缓存：每项 {slug,name,zhs,icve,chaoxing}
 let CX_NICKNAMES={}; // slug -> 学习通账号昵称
+let ZHS_NICKNAMES={}; // slug -> 智慧树账号昵称（CASLOGC.realName）
 async function loadNicknames(){
   for(const a of ACCOUNTS){
-    try{ const d=await api('/api/login/nickname?slug='+encodeURIComponent(a.slug)); CX_NICKNAMES[a.slug]=d.nickname||''; }catch(e){}
+    try{ const d=await api('/api/login/nickname?slug='+encodeURIComponent(a.slug));
+      CX_NICKNAMES[a.slug]=d.nickname||'';
+      ZHS_NICKNAMES[a.slug]=d.zhs_nickname||''; }catch(e){}
   }
 }
 const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
@@ -181,7 +228,8 @@ async function renderPlatCards(){
     const verified=!!st;
     const source=verified?st:a;
     const row=(key,n)=>{
-      const nick=(key==='chaoxing'&&CX_NICKNAMES[a.slug])?` <span class="small muted">(${esc(CX_NICKNAMES[a.slug])})</span>`:'';
+      const name=(key==='chaoxing'?CX_NICKNAMES[a.slug]:key==='zhs'?ZHS_NICKNAMES[a.slug]:'')||'';
+      const nick=name?` <span class="small muted">(${esc(name)})</span>`:'';
       return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
       <span>${n}${nick}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
       <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
@@ -192,6 +240,7 @@ async function renderPlatCards(){
       <div class="row" style="gap:6px">
         ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
         <button class="btn sm" onclick="refreshAccount(${js(a.slug)})" title="刷新该账号三平台状态">刷新</button>
+        <button class="btn sm" onclick="renameAccount(${js(a.slug)},${js(a.name)})" title="重命名账号（登录态不受影响）">改名</button>
         <button class="btn sm danger" onclick="deleteAccount(${js(a.slug)})" title="删除账号">删</button>
       </div></div>
       ${row('zhs','智慧树')}${row('icve','智慧职教')}${row('chaoxing','学习通')}</div>`;
@@ -217,6 +266,13 @@ async function deleteAccount(slug){
   await post('/api/accounts/delete',{slug});
   selectedAccount=''; localStorage.removeItem('ch-account');
   toast('已删除'); refresh();
+}
+async function renameAccount(slug, oldName){
+  const name=prompt('给账号「'+(oldName||slug)+'」起个新名字（只改显示名，登录态不变）：', oldName||slug);
+  if(!name||!name.trim()||name.trim()===oldName) return;
+  const d=await post('/api/accounts/rename',{slug,name:name.trim()});
+  if(d.ok){ toast('已改名为：'+name.trim()); await loadAccounts(); renderPlatCards(); refresh(); }
+  else toast('改名失败：'+(d.error||''));
 }
 async function newAccountPrompt(){
   const name=prompt('新档案名称');
@@ -263,36 +319,67 @@ function cxTab(t){
 // 二维码失效时显示「重新生成」按钮（点击后重新走 /api/qrlogin/start）。
 function showQrRetry(plat, msg){
   const m=$('lmMsg'); if(!m) return;
-  m.innerHTML=esc(msg||'二维码已失效')+' <button class="btn sm" style="margin-left:8px" onclick="startQr(\''+plat+'\')">重新生成</button>';
+  m.innerHTML=esc(msg||'二维码已失效')+' '+qrRefreshBtn(plat);
   const img=$('lmQr'); if(img){ img.src=''; img.style.opacity='.35'; }
+}
+// 常驻「刷新二维码」按钮：二维码等待期间也可随时重新生成。
+function qrRefreshBtn(plat){
+  return '<button class="btn sm" style="margin-left:8px" onclick="refreshQr()">刷新二维码</button>';
+}
+function refreshQr(){ startQr(window._loginPlat||'zhs'); }
+function setQrMsg(plat,msg){
+  const m=$('lmMsg'); if(!m) return;
+  m.innerHTML=esc(msg||'')+' '+qrRefreshBtn(plat);
 }
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
   if(!d.id){ showQrRetry(plat,'二维码生成失败'); return; }
   if(d.qr){ const img=$('lmQr'); if(img){ img.src='data:image/png;base64,'+d.qr; img.style.opacity='1'; } }
-  const lm=$('lmMsg'); if(lm) lm.textContent='正在生成二维码…';
+  window._loginPlat=plat;
+  setQrMsg(plat,'扫码后请在手机确认（二维码过期可点右侧刷新）');
   if(window._qrTimer) clearInterval(window._qrTimer);
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
     if(st.qr){ const img=$('lmQr'); if(img && (!img.src||img.style.opacity==='.35')){ img.src='data:image/png;base64,'+st.qr; img.style.opacity='1'; } }
-    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; loadNicknames(); setTimeout(()=>{closeLogin();refresh();},800); }
+    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); setTimeout(async()=>{
+        closeLogin();
+        // 后端已作废旧的三态缓存；这里立刻重新验证登录账号，避免刷新后仍显示旧状态。
+        const slug=window._loginSlug;
+        try{ const v=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
+          const items=v.items||[];
+          PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(items); }catch(e){ PLAT_STATUS=[]; }
+        await loadNicknames();
+        refresh();
+      },600); }
     else if(st.state==='need2fa'){ clearInterval(window._qrTimer); toast('需要双因子二次校验'); if(st.twoFactorUrl) window.open(st.twoFactorUrl,'_blank'); }
     else if(st.state==='failed'||st.state==='expired'){
       clearInterval(window._qrTimer);
       showQrRetry(plat, st.message||'二维码已过期');
     } else {
-      const m=$('lmMsg'); if(m) m.textContent=st.message||st.state;
+      setQrMsg(plat, st.message||st.state);
     }
   },1200);
 }
 function startCxQr(){ startQr('chaoxing'); }
 async function doCxPwd(){
   const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
-  toast(d.message||''); if(d.ok){ PLAT_STATUS=[]; loadNicknames(); closeLogin(); refresh(); }
+  toast(d.message||'');
+  if(d.ok){
+    const slug=window._loginSlug; closeLogin();
+    try{ const v=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
+      PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(v.items||[]); }catch(e){ PLAT_STATUS=[]; }
+    await loadNicknames(); refresh();
+  }
 }
 async function doIcveToken(){
   const d=await post('/api/login/icve/token',{slug:window._loginSlug,token:$('icveTok').value});
-  toast(d.ok?'已保存':'失败：'+d.message); if(d.ok){ closeLogin(); refresh(); }
+  toast(d.ok?'已保存':'失败：'+d.message);
+  if(d.ok){
+    const slug=window._loginSlug; closeLogin();
+    try{ const v=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
+      PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(v.items||[]); }catch(e){ PLAT_STATUS=[]; }
+    refresh();
+  }
 }
 
 /* ---------- 课程 ---------- */
@@ -328,23 +415,66 @@ async function loadCourses(cached){
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
+function brushable(r){ return r.total>0 && r.done<r.total; }
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
   // 「只看未完成」只显示确有未完成任务点的课（total>0 且 done<total）；
   // 无视频任务(total=0)/已全部完成(done>=total)都不算未完成。
-  const rows=undone ? COURSE_ROWS.filter(r=>r.total>0 && r.done<r.total) : COURSE_ROWS;
+  const rows=undone ? COURSE_ROWS.filter(brushable) : COURSE_ROWS;
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
-  if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程</div>'; return; }
-  $('cList').innerHTML=`<table><thead><tr><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>
-    ${rows.map(r=>`<tr><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
+  const batchBtn=`<button class="btn primary" style="margin-bottom:12px" onclick="queueBrushBatch()">批量刷课（勾选的课程）</button>`;
+  if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程</div>'+batchBtn; return; }
+  const allAccounts=pageAcc('courses')==='';
+  // 每项带 COURSE_ROWS 索引，全部账号下不同账号同 key 也不串位。
+  const indexed=rows.map(r=>({r,idx:COURSE_ROWS.indexOf(r)}));
+  const courseRow=it=>{const r=it.r; const can=brushable(r); return `<tr><td>${can?`<input type="checkbox" class="cchk" aria-label="选择课程" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
     <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
     <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td><button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)})">刷课</button></td></tr>`).join('')}
-  </tbody></table>`;
+    <td>${can?`<button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)},${js(r.account||'')})">刷课</button>`:''}</td></tr>`;};
+  const table=items=>`<table><thead><tr><th>${items.some(it=>brushable(it.r))?'<input type="checkbox" aria-label="全选本课程" onchange="this.closest(\'table\').querySelectorAll(\'.cchk\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>${items.map(courseRow).join('')}</tbody></table>`;
+  let body;
+  if(allAccounts){
+    // 全部账号：按账号分组，每组一个折叠块。
+    const groups=Object.create(null);
+    indexed.forEach(it=>{ const k=it.r.account||'_'; (groups[k]=groups[k]||{name:it.r.accountName||it.r.account||'未命名账号',items:[]}).items.push(it); });
+    body=Object.entries(groups).map(([slug,g])=>`
+      <div class="card" style="margin-bottom:14px">
+        <div class="row spread"><b>👤 ${esc(g.name)}</b><span class="small muted">${g.items.length} 门课</span></div>
+        ${table(g.items)}
+      </div>`).join('');
+  } else {
+    body=table(indexed);
+  }
+  $('cList').innerHTML=batchBtn+body;
+  updateFabCount();
 }
-async function queueBrush(plat,key,name){
-  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],account:pageAcc('courses')});
-  toast(d.task_id?'已加入队列：'+d.task_id:'提交失败'); go('tasks');
+async function queueBrush(plat,key,name,account){
+  // 全部账号视图下每行带自己的 account，优先用它，避免刷错账号。
+  const acc=account||pageAcc('courses');
+  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],account:acc});
+  if(d.task_id){ toast('已加入队列：'+d.task_id); go('tasks'); }
+  else toast(d.error||'提交失败');
+}
+// 批量刷课：按 (account, platform) 分组提交，每组一个任务；不同账号/平台并行且互不串号。
+async function queueBrushBatch(){
+  const idxs=[...document.querySelectorAll('.cchk:checked')].map(c=>Number(c.value));
+  if(!idxs.length){ toast('请先勾选课程'); return; }
+  const picked=idxs.map(i=>COURSE_ROWS[i]).filter(Boolean).filter(brushable);
+  const groups=Object.create(null);
+  picked.forEach(r=>{
+    const acc=r.account||pageAcc('courses')||'';
+    const k=acc+'|'+(r.platform||'');
+    (groups[k]=groups[k]||{acc,plat:r.platform||'',rows:[]}).rows.push(r);
+  });
+  let ok=0; const errs=[];
+  for(const g of Object.values(groups)){
+    const keys=[...new Set(g.rows.map(r=>r.key))];
+    const name='批量刷课 '+keys.length+' 门'+(g.acc?' · '+g.acc:'');
+    const d=await post('/api/tasks/submit',{action:'brush',name,platform:g.plat,keys,account:g.acc});
+    if(d.task_id) ok++; else errs.push(d.error||'提交失败');
+  }
+  if(ok){ toast(`已加入队列 ${ok} 个任务`+(errs.length?'；'+errs.length+' 组被拒：'+errs[0]:'')); go('tasks'); }
+  else toast(errs[0]||'提交失败');
 }
 
 /* ---------- 作业 ---------- */
@@ -362,6 +492,7 @@ function renderHomeworkBody(){
     <button class="btn primary" id="hScanBtn" onclick="loadHomework(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn" id="hCacheBtn" onclick="loadHomework(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="hCount"></span>
+    <button class="btn primary" onclick="doHomework()" title="提交勾选的作业（也可点右下角悬浮按钮）">📤 提交选中的作业</button>
   </div><div id="hList"><div class="empty">正在读取缓存…</div></div></div>`;
   // 进页面先读缓存，秒回
   loadHomework(true);
@@ -394,24 +525,48 @@ function renderHomework(){
   if($('hUndone').checked) rows=rows.filter(r=>!(r.state&&(r.state.includes('已完成')||r.state.includes('已提交'))));
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
-  // 按课程分组
-  const groups=Object.create(null);
-  rows.forEach(r=>{ (groups[r.course]=groups[r.course]||[]).push(r); });
-  $('hList').innerHTML=Object.entries(groups).map(([course,items])=>`
-    <div style="margin-bottom:18px">
-      <div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)">
-        <b>${esc(course)}</b><span class="small muted">${items.length} 项作业</span></div>
-      <table><thead><tr><th>${items.some(r=>isHwSelectable(r))?'<input type="checkbox" aria-label="全选本课程可作答的作业" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked)">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-        ${items.map(r=>`<tr><td>${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${esc(r.key)}">`:''}</td><td>${esc(r.name)}${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
-      </tbody></table>
-    </div>`).join('')+(rows.some(r=>isHwSelectable(r))?'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">提交选中的作业</button></div>':'');
+  const allAccounts=pageAcc('homework')==='';
+  // 分组标题统一带平台前缀（智慧树课程名自带 [知到]，学习通/职教没有，这里补齐保持一致）。
+  const groupTitle=(course,items)=>{
+    const p=items&&items[0]&&items[0].r?items[0].r.platform:'';
+    const tag=p?`<span class="tag" style="margin-right:6px">${esc(platLabel(p))}</span>`:'';
+    const clean=String(course||'').replace(/^\[知到\]\s*/,'').replace(/^\[学习通\]\s*/,'').replace(/^\[智慧职教\]\s*/,'');
+    return tag+esc(clean);
+  };
+  const hwTable=items=>`<table><thead><tr><th>${items.some(it=>isHwSelectable(it.r))?'<input type="checkbox" aria-label="全选" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
+    ${items.map(it=>{const r=it.r; return `<tr><td>${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)}${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`;}).join('')}
+  </tbody></table>`;
+  // 每项带 HW_ROWS 中的索引，避免全部账号下不同账号同 key 串位。
+  const indexed=rows.map(r=>({r,idx:HW_ROWS.indexOf(r)}));
+  let body;
+  if(allAccounts){
+    const byAcc=Object.create(null);
+    indexed.forEach(it=>{const k=it.r.account||'_';(byAcc[k]=byAcc[k]||{name:it.r.accountName||it.r.account||'未命名账号',courses:Object.create(null)});(byAcc[k].courses[it.r.course]=byAcc[k].courses[it.r.course]||[]).push(it);});
+    body=Object.entries(byAcc).map(([slug,g])=>`<div class="card" style="margin-bottom:14px"><div class="row spread"><b>👤 ${esc(g.name)}</b><span class="small muted">${indexed.filter(it=>(it.r.account||'_')===slug).length} 项</span></div>
+      ${Object.entries(g.courses).map(([course,items])=>`<div style="margin:12px 0"><div class="row spread" style="padding:6px 0;border-bottom:1px solid var(--stroke)"><b>${groupTitle(course,items)}</b><span class="small muted">${items.length} 项</span></div>${hwTable(items)}</div>`).join('')}</div>`).join('');
+  } else {
+    const groups=Object.create(null);
+    indexed.forEach(it=>{(groups[it.r.course]=groups[it.r.course]||[]).push(it);});
+    body=Object.entries(groups).map(([course,items])=>`<div style="margin-bottom:18px"><div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)"><b>${groupTitle(course,items)}</b><span class="small muted">${items.length} 项作业</span></div>${hwTable(items)}</div>`).join('');
+  }
+  $('hList').innerHTML=body+(indexed.some(it=>isHwSelectable(it.r))?'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">提交选中的作业</button></div>':'');
+  updateFabCount();
 }
 async function doHomework(){
-  const keys=[...document.querySelectorAll('.hck:checked')].map(c=>c.value);
-  if(!keys.length){ toast('请先勾选作业'); return; }
-  const items=HW_ROWS.filter(r=>keys.includes(r.key)).map(r=>({key:r.key,name:r.name,state:r.state,course:r.course,platform:r.platform||'',extra:r.extra||{}}));
-  const d=await post('/api/tasks/submit',{action:'doHomework',name:'做作业 '+keys.length+' 项',keys,items,account:pageAcc('homework')});
-  toast(d.task_id?'已加入队列':'提交失败'); go('tasks');
+  const idxs=[...document.querySelectorAll('.hck:checked')].map(c=>Number(c.value));
+  if(!idxs.length){ toast('请先勾选作业'); return; }
+  const picked=idxs.map(i=>HW_ROWS[i]).filter(Boolean);
+  // 全部账号视图：DoHomeworkFn 按单账号执行，按 account 分组提交成多个任务，避免串账号。
+  const byAcc=Object.create(null);
+  picked.forEach(r=>{const a=r.account||pageAcc('homework')||'';(byAcc[a]=byAcc[a]||[]).push(r);});
+  let ok=0;
+  for(const [acc,items] of Object.entries(byAcc)){
+    const keys=items.map(r=>r.key);
+    const payload=items.map(r=>({key:r.key,name:r.name,state:r.state,course:r.course,platform:r.platform||'',extra:r.extra||{}}));
+    const d=await post('/api/tasks/submit',{action:'doHomework',name:'做作业 '+keys.length+' 项'+(acc?' · '+acc:''),keys,items:payload,account:acc});
+    if(d.task_id) ok++;
+  }
+  toast(ok?`已加入队列 ${ok} 个任务`:'提交失败'); go('tasks');
 }
 
 /* ---------- 队列池 ---------- */
@@ -425,12 +580,30 @@ async function renderTasks(){
   const d=await api('/api/tasks'); const rows=d.items||[]; const s=d.stats||{};
   if(!$('tStats')) return;
   $('tStats').textContent=`并发 ${d.concurrency} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
-  if(!rows.length){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; return; }
-  $('tList').innerHTML=`<table><thead><tr><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态</th><th></th></tr></thead><tbody>
-  ${rows.map(t=>`<tr><td>${esc(t.name)}</td><td><span class="tag">${esc(t.type||t.action||'-')}</span></td><td class="muted">${esc(t.account||'当前')}</td>
-   <td><div class="row"><div class="bar" style="flex:1"><i style="width:${t.progress||0}%"></i></div><span class="small muted">${t.progress||0}%</span></div></td>
-   <td><span class="tag ${t.status==='done'?'ok':t.status==='failed'?'err':t.status==='running'?'hi':''}">${esc(t.status)}</span><div class="small muted">${esc(t.message||'')}</div></td>
-   <td>${['queued','running'].includes(t.status)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td></tr>`).join('')}</tbody></table>`;
+  if(!rows.length){ if($('tList').dataset.empty!=='1'){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; $('tList').dataset.empty='1'; } return; }
+  // 时间倒序（新任务在上面）+ 按 id 稳定复用行，避免乱序跳动。
+  rows.sort((a,b)=>(b.created||0)-(a.created||0) || String(b.id||'').localeCompare(String(a.id||'')));
+  if($('tList').dataset.empty==='1' || !$('tList').querySelector('table')){
+    $('tList').innerHTML='<table class="taskTable"><thead><tr><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态 / 详情</th><th>操作</th></tr></thead><tbody></tbody></table>';
+    $('tList').dataset.empty='0';
+  }
+  const tb=$('tList').querySelector('tbody');
+  const ids=rows.map(t=>String(t.id||''));
+  [...tb.children].forEach(ch=>{ if(!ids.includes(ch.dataset.tid)) ch.remove(); });
+  rows.forEach((t,i)=>{
+    const tid=String(t.id||'');
+    let tr=tb.querySelector('[data-tid="'+CSS.escape(tid)+'"]');
+    if(!tr){ tr=document.createElement('tr'); tr.dataset.tid=tid; tb.appendChild(tr); }
+    const st=t.status, pct=t.progress||0;
+    const stTag=`<span class="tag ${st==='done'?'ok':st==='failed'?'err':st==='running'?'hi':''}">${esc(st)}</span>`;
+    tr.innerHTML=`<td class="tt-name" title="${esc(t.name||'')}">${esc(t.name||'')}</td>
+     <td><span class="tag">${esc(t.type||t.action||'-')}</span></td>
+     <td class="muted tt-acc">${esc(t.account||'当前')}</td>
+     <td class="tt-prog"><div class="row"><div class="bar" style="flex:1"><i style="width:${pct}%"></i></div><span class="small muted">${pct}%</span></div></td>
+     <td class="tt-detail">${stTag}<div class="small muted tt-msg" title="${esc(t.message||'')}">${esc(t.message||'')}</div></td>
+     <td class="tt-act">${['queued','running'].includes(st)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
+    if(tb.children[i]!==tr) tb.insertBefore(tr,tb.children[i]||null);
+  });
 }
 async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已取消'); refresh(); }
 
@@ -533,20 +706,92 @@ async function renderActivity(){
 }
 
 /* ---------- 设置（答题来源） ---------- */
+// 每项配置的作用说明（key 对应 config.ini 的 key）。
+const CFG_DESC={
+  zhs_jobs:'知到视频刷课并发课程数。⚠️ 同账号不要>1，多开会触发多窗口(-10)与验证码(-12)，建议保持 1。',
+  zhs_speed:'知到视频倍速。协议实测 4x 安全；太高或多线程易风控。',
+  zhs_ai_speed:'AI 智课(polymas)专用倍速，不受视频令牌互斥限制，可用更高倍速；不写死，改这里即可。',
+  learn_optional:'知到是否学习"可选任务"章节。',
+  video_threshold:'AI 视频判定阈值(百分比)，低于该值视为需刷。',
+  icve_jobs:'智慧职教并发数。', icve_speed:'智慧职教倍速（锁定 1.0 防风控）。',
+  chaoxing_jobs:'学习通并发课程数（章节内任务点另由线程控制）。', chaoxing_speed:'学习通倍速（锁定 1.0；学习通靠多线程提速，不建议倍速）。',
+  adaptive:'是否按响应情况自动调整请求速率，降低风控概率。',
+  rest_every:'每刷 N 个章节休息一次，0=不休息。', rest_seconds:'每次休息的随机秒数区间，如 15-30。',
+  night_off:'夜间暂停刷课。', night_from:'夜间暂停起始小时(0-23)。', night_to:'夜间暂停结束小时(0-23)。',
+  max_per_day:'每天最多刷的视频/任务数，0=不限。', device_tag:'设备标识，用于伪装固定客户端。可从预设选择（Chrome/Edge/Safari + 系统），也可自定义。',
+  enable:'是否启用作业功能。', threshold:'作业达标分数阈值。', max_submit:'单份作业最大提交次数。', require_all:'要求全部题目都有答案才提交（避免缺答被判错）。',
+  enabled:'启用题库/AI/验证码自动通关。', token:'题库 API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
+  url:'题库查询接口地址。', endpoint:'AI 接口地址(OpenAI 兼容，含 /v1)。', key:'AI API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
+  model:'AI 模型名。', backup_providers:'备用 AI 服务商 JSON（主服务失败时切换）。', batch:'AI 一次批量提问的题数，1=逐题。',
+  min_interval:'AI 两次请求最小间隔(秒)，防限流。', image_mode:'题目含图片时的处理模式。', query_delay:'AI 单题补问延迟(秒)。',
+  ocr_url:'验证码 OCR 服务地址（配合验证码自动通关）。', verbose:'是否输出详细日志。', color:'日志是否带颜色。'
+};
+const CFG_GROUP_DESC={
+  zhs:'智慧树含知到视频课与 AI 智课两类：视频课易风控用低倍速+单线程；AI 智课可高倍速。',
+  icve:'智慧职教刷课参数，倍速已锁定。',
+  chaoxing:'学习通靠多线程提速，倍速锁定 1.0。',
+  global:'通用限速/休息/夜间暂停等防风控行为，作用于所有平台。',
+  homework:'作业提交相关策略。',
+  bank:'题库、AI 答题与验证码自动通关。密钥类只显示掩码，留原样不覆盖。'
+};
 async function pageSettings(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">设置</h3><span class="spacer"></span><button class="btn sm" onclick="checkUpdate()">检查更新</button><button class="btn primary" onclick="saveCfg()">保存</button></div><div id="cfgList" class="empty">加载中…</div></div>`;
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">设置</h3><span class="spacer"></span><button class="btn sm" onclick="checkUpdate()">检查更新</button><button class="btn primary" onclick="saveCfg()">保存</button></div>
+    <div class="desc small muted" style="margin:6px 0 14px;line-height:1.7">
+      设置作用于全部账号，按平台分组。🔒 表示该项被锁定（防风控，不建议修改）；密钥类只显示掩码，<b>不改动就保持原样</b>，填新值才会覆盖。<br>
+      各平台风控差异：学习通靠多线程（倍速锁 1.0）；知到视频单线程低倍速；AI 智课可高倍速。
+    </div><div id="cfgList" class="empty">加载中…</div></div>`;
   const d=await api('/api/config'); const items=d.items||[];
-  $('cfgList').innerHTML=items.map(f=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--stroke)">
-    <label style="min-width:190px">${esc(f.label)}${f.locked?' 🔒':''}</label>
+  const PLAT_NAMES={zhs:'🌿 智慧树（zhs）',icve:'🎓 智慧职教（icve）',chaoxing:'📚 学习通（chaoxing）',
+    global:'⚙️ 通用 / 限速行为',homework:'📝 作业',bank:'🧠 题库 / AI 答题 / 验证码'};
+  const order=['zhs','icve','chaoxing','global','homework','bank'];
+  const groups={}; items.forEach(f=>{(groups[f.platform||'global']=groups[f.platform||'global']||[]).push(f);});
+  const keys=order.filter(k=>groups[k]).concat(Object.keys(groups).filter(k=>!order.includes(k)));
+  const field=f=>`<div style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div class="row"><label style="min-width:190px">${esc(f.label)}${f.locked?' 🔒':''}${f.secret?' <span class="small muted">(密钥)</span>':''}</label>
     ${f.type==='bool'?`<input type="checkbox" data-k="${esc(f.key)}" data-s="${esc(f.section)}" ${f.value==='true'?'checked':''} ${f.locked?'disabled':''}>`
-      :`<input data-k="${esc(f.key)}" data-s="${esc(f.section)}" value="${esc(f.value)}" style="flex:1;padding:7px" ${f.locked?'disabled':''}>`}
-    </div>`).join('');
+      :`<input type="${f.secret?'password':'text'}" data-k="${esc(f.key)}" data-s="${esc(f.section)}" value="${esc(f.value)}" style="flex:1;padding:7px" ${f.locked?'disabled':''}${f.secret?' placeholder="不改请保持原样"':''}${f.key==='device_tag'?' list="deviceTagPresets"':''}>`}</div>
+    ${CFG_DESC[f.key]?`<div class="small muted" style="margin-left:190px;margin-top:2px;line-height:1.4">${esc(CFG_DESC[f.key])}</div>`:''}
+    </div>`;
+  $('cfgList').className='';
+  $('cfgList').innerHTML=keys.map(k=>`<div class="section" style="margin-bottom:20px">
+    <h3 style="font-size:14px;color:var(--hi);border-left:3px solid var(--hi);padding-left:10px;margin-bottom:4px">${esc(PLAT_NAMES[k]||k)}</h3>
+    ${CFG_GROUP_DESC[k]?`<div class="small muted" style="margin:0 0 8px 13px;line-height:1.5">${esc(CFG_GROUP_DESC[k])}</div>`:''}
+    ${groups[k].map(field).join('')}
+  </div>`).join('')+`<datalist id="deviceTagPresets">
+    <option value="Chrome/131-Win64-PC01"></option>
+    <option value="Chrome/130-Win64-Office02"></option>
+    <option value="Edge/131-Win11-Laptop"></option>
+    <option value="Chrome/131-MacBook-Pro"></option>
+    <option value="Chrome/129-Win10-Study03"></option>
+    <option value="Safari/17-iPad-Air"></option>
+  </datalist>`;
 }
 async function saveCfg(){
   const items=[...document.querySelectorAll('#cfgList [data-k]')].map(el=>({section:el.dataset.s,key:el.dataset.k,value:el.type==='checkbox'?(el.checked?'true':'false'):el.value}));
   const d=await post('/api/config/save',{items}); toast(d.ok?`已保存 ${d.count} 项`:'保存失败');
 }
-async function checkUpdate(){ const d=await api('/api/update/check'); if(!d.ok){toast('检查失败：'+(d.message||''));return;} if(d.hasUpdate){if(confirm(`发现新版本 ${d.latest}（当前 ${d.current}），打开下载页？`))window.open(d.url,'_blank');}else toast(`已是最新 ${d.current}`); }
+// 通用信息弹窗（替代 confirm/toast，确保一定有可见反馈）。
+function showInfoModal(title, html){
+  let m=document.getElementById('infoModal');
+  if(!m){ m=document.createElement('div'); m.id='infoModal'; document.body.appendChild(m); }
+  m.style.cssText='display:grid;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:120;place-items:center';
+  m.innerHTML=`<div class="card" style="width:min(440px,calc(100vw - 24px));max-height:90vh;overflow:auto">
+    <h3 id="imTitle" style="margin-bottom:10px"></h3><div id="imBody" class="small" style="line-height:1.7"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn primary" onclick="closeInfoModal()">知道了</button></div></div>`;
+  document.getElementById('imTitle').textContent=title;
+  document.getElementById('imBody').innerHTML=html;
+}
+function closeInfoModal(){ const m=document.getElementById('infoModal'); if(m) m.style.display='none'; }
+async function checkUpdate(){
+  const d=await api('/api/update/check');
+  if(d.error){ showInfoModal('检查更新失败', '请求失败：'+esc(d.error)); return; }
+  if(!d.ok){ showInfoModal('检查更新', '当前版本 <b>'+esc(d.current||'—')+'</b><br>'+esc(d.message||'暂无可用更新信息')+'。'); return; }
+  if(d.hasUpdate){
+    showInfoModal('发现新版本', `当前版本 <b>${esc(d.current)}</b>，最新版本 <b>${esc(d.latest)}</b>${d.name?'<br>'+esc(d.name):''}<div style="margin-top:12px"><button class="btn primary" onclick="window.open(${js(d.url||'')},'_blank');closeInfoModal()">前往下载</button></div>`);
+  } else {
+    showInfoModal('已是最新版本', `当前版本 <b>${esc(d.current)}</b>，已是最新。`);
+  }
+}
 
 /* ---------- 手动题库 ---------- */
 async function pageManual(){

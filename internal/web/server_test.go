@@ -252,3 +252,107 @@ func TestLogsCursor(t *testing.T) {
 		t.Fatalf("next cursor should advance: %v -> %v", first["next"], second["next"])
 	}
 }
+
+// TestInvalidateVerify 登录态变化后 InvalidateVerify 必须让 30 秒缓存立即失效，
+// 下一次 verify 重新调用 VerifyFn —— 保证扫码/密码登录后页面能看到最新三态。
+func TestInvalidateVerify(t *testing.T) {
+	srv := NewServer(t.TempDir())
+	calls := 0
+	srv.VerifyFn = func() []map[string]interface{} {
+		calls++
+		state := "EXPIRED"
+		if calls >= 2 {
+			state = "VALID"
+		}
+		return []map[string]interface{}{core.M("slug", "default", "zhs", state)}
+	}
+	first := srv.verifyAccounts()
+	if got := core.JStr(first[0], "zhs"); got != "EXPIRED" || calls != 1 {
+		t.Fatalf("first verify = %s calls=%d", got, calls)
+	}
+	// 缓存有效期内重复调用不触发新探测。
+	if got := core.JStr(srv.verifyAccounts()[0], "zhs"); got != "EXPIRED" || calls != 1 {
+		t.Fatalf("cached verify = %s calls=%d", got, calls)
+	}
+	srv.InvalidateVerify()
+	after := srv.verifyAccounts()
+	if got := core.JStr(after[0], "zhs"); got != "VALID" || calls != 2 {
+		t.Fatalf("after invalidate = %s calls=%d, want VALID/2", got, calls)
+	}
+}
+
+// TestScanAllAccounts 空 account 扫描必须遍历所有档案、逐账号写缓存，并给每行打账号标签。
+func TestScanAllAccounts(t *testing.T) {
+	root := t.TempDir()
+	srv := NewServer(root)
+	slugs := []string{"accA", "accB"}
+	for _, slug := range slugs {
+		if _, err := srv.profiles.Create(slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	srv.CoursesFn = func(plat, account string, deep bool) ([]core.CourseRow, error) {
+		seen[account] = true
+		return []core.CourseRow{{Platform: plat, Key: plat + ":" + account, Name: "课-" + account, Total: 10, Done: 1}}, nil
+	}
+	srv.HomeworkFn = func(plat, account string) []core.HomeworkItem {
+		return []core.HomeworkItem{{Platform: plat, Key: plat + ":hw:" + account, Name: "作业-" + account, State: "未完成"}}
+	}
+
+	r := httptest.NewRequest("GET", "http://127.0.0.1:8090/api/courses", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("courses status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var courses struct {
+		Courses []map[string]interface{} `json:"courses"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &courses); err != nil {
+		t.Fatal(err)
+	}
+	if !seen["accA"] || !seen["accB"] {
+		t.Fatalf("CoursesFn 未覆盖所有账号：%#v", seen)
+	}
+	// NewProfiles 会自动创建 default，加上 accA/accB 共 3 个档案 × 3 平台。
+	if len(courses.Courses) != 9 {
+		t.Fatalf("courses count = %d, want 9", len(courses.Courses))
+	}
+	for _, row := range courses.Courses {
+		if core.JStr(row, "account") == "" || core.JStr(row, "accountName") == "" {
+			t.Fatalf("course row 缺账号标签：%#v", row)
+		}
+	}
+	// 扫描时应已写入各账号自己的缓存，cached=1 也能看到所有账号的数据。
+	r = httptest.NewRequest("GET", "http://127.0.0.1:8090/api/courses?cached=1", nil)
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, r)
+	var cached struct {
+		Courses []map[string]interface{} `json:"courses"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &cached); err != nil {
+		t.Fatal(err)
+	}
+	if len(cached.Courses) != 9 {
+		t.Fatalf("cached courses = %d, want 9", len(cached.Courses))
+	}
+
+	r = httptest.NewRequest("GET", "http://127.0.0.1:8090/api/homework", nil)
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, r)
+	var hw struct {
+		Items []map[string]interface{} `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &hw); err != nil {
+		t.Fatal(err)
+	}
+	if len(hw.Items) != 9 {
+		t.Fatalf("homework count = %d, want 9", len(hw.Items))
+	}
+	for _, row := range hw.Items {
+		if core.JStr(row, "account") == "" {
+			t.Fatalf("homework row 缺账号标签：%#v", row)
+		}
+	}
+}

@@ -1,11 +1,15 @@
 package module
 
 import (
+	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"coursehub/internal/core"
 )
 
 // verifyAll 的通用签名，由 web 层注入（复用其 s.VerifyFn）。
@@ -66,6 +70,14 @@ func (s *LoginScanner) refresh() {
 // Refresh 手动触发（/api/accounts/verify 前调用）。
 func (s *LoginScanner) Refresh() { s.refresh() }
 
+// Invalidate 清空叠加缓存（不立即对外探测）。登录态刚变化时用它：
+// 下一次 /api/accounts 会直接落到文件态，下一次 verify 会重新探测真实三态。
+func (s *LoginScanner) Invalidate() {
+	s.mu.Lock()
+	s.cache = map[string]map[string]interface{}{}
+	s.mu.Unlock()
+}
+
 // Overlay 用真实态覆盖账号列表的三平台字段。
 func (s *LoginScanner) Overlay(accounts []map[string]interface{}) []map[string]interface{} {
 	s.mu.RLock()
@@ -101,6 +113,37 @@ func (s *LoginScanner) Nickname(slug string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// ZhsNickname 从智慧树登录态 cookies.json 的 CASLOGC cookie 解析真实姓名。
+// CASLOGC 是 URL 编码的 JSON，realName 字段即账号显示名（无需额外网络请求）。
+func (s *LoginScanner) ZhsNickname(slug string) string {
+	if slug == "" {
+		slug = "default"
+	}
+	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.root, "profiles", slug, "state", "cookies.json"))
+	if err != nil {
+		return ""
+	}
+	var rows []map[string]interface{}
+	if json.Unmarshal(b, &rows) != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if core.JStr(row, "name") != "CASLOGC" {
+			continue
+		}
+		v := core.JStr(row, "value")
+		decoded, err := url.QueryUnescape(v)
+		if err != nil {
+			decoded = v
+		}
+		return core.JStr(core.JObj(core.Parse(decoded)), "realName")
+	}
+	return ""
 }
 
 func str(m map[string]interface{}, k string) string {

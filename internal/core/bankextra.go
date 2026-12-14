@@ -80,6 +80,64 @@ func (b *ManualBank) Put(title, answer string) {
 	b.save(m)
 }
 
+// AiBank AI 答题缓存：AI 答过的题落盘，下次直接命中，避免重复付费请求。
+// 优先级：题库(question-bank) → 手动题库(manual) → AI题库(ai-answers) → AI 实时查询。
+// 存 web-data/ai-answers.json，结构与 ManualBank 一致（题干归一化→答案）。
+type AiBank struct {
+	Path string
+	mu   sync.RWMutex
+}
+
+func NewAiBank(root string) *AiBank {
+	return &AiBank{Path: filepath.Join(root, "web-data", "ai-answers.json")}
+}
+
+func (b *AiBank) load() map[string]string {
+	out := map[string]string{}
+	if raw, err := os.ReadFile(b.Path); err == nil {
+		for k, v := range JObj(Parse(string(raw))) {
+			out[normTitle(k)] = fmt.Sprint(v)
+		}
+	}
+	return out
+}
+func (b *AiBank) save(m map[string]string) {
+	_ = os.MkdirAll(filepath.Dir(b.Path), 0755)
+	toAny := map[string]interface{}{}
+	for k, v := range m {
+		toAny[k] = v
+	}
+	_ = atomicWrite(b.Path, []byte(Dump(toAny)))
+}
+func (b *AiBank) Get(title string) string {
+	n := normTitle(title)
+	if n == "" {
+		return ""
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	m := b.load()
+	if v := m[n]; v != "" {
+		return v
+	}
+	for k, v := range m {
+		if v != "" && (strings.Contains(n, k) || strings.Contains(k, n)) {
+			return v
+		}
+	}
+	return ""
+}
+func (b *AiBank) Put(title, answer string) {
+	if strings.TrimSpace(answer) == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m := b.load()
+	m[normTitle(title)] = answer
+	b.save(m)
+}
+
 // BankCacheEntry 题库缓存查看条目。
 type BankCacheEntry struct {
 	QType   string `json:"qtype"`

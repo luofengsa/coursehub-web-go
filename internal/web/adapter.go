@@ -22,13 +22,33 @@ func (s *Server) Wire() {
 
 	// 答题增强：AI + 手动题库（全局共享）
 	ai := platform.NewAiAnswerClient(s.config, func(level, msg string) { s.log(level, "[AI] "+msg) })
+	ai.SetBank(s.aiBank) // AI 答过的题写入 AI 题库，下次直接命中
 	manual := s.manual
 
 	// 断网恢复：所有平台请求网络错误时等待恢复再重试
 	guard := core.NewNetGuard(func(level, msg string) { s.log(level, msg) }, nil)
 
 	zhsOf := func(slug string) *platform.Zhs {
-		return platform.NewZhs(s.root, stateOf(slug), s.config.Get("question_bank", "token"), func(level, msg string) { s.log(level, msg) })
+		z := platform.NewZhs(s.root, stateOf(slug), s.config.Get("question_bank", "token"), func(level, msg string) { s.log(level, msg) })
+		z.SetSpeed(s.config.GetFloat("plats", "zhs_speed", 4))
+		z.SetAISpeed(s.config.GetFloat("plats", "zhs_ai_speed", 10)) // AI 智课单独倍速（应用设置，不写死）
+		z.SetAI(ai)                                                  // 作业答题：题库/手动未命中时用 AI 兜底
+		z.SetManual(manual)                                          // 手动题库优先级高于 AI
+		return z
+	}
+	// 刷课专用：绑定逐视频进度到任务，前端实时显示（对齐学习通 vsink）。
+	zhsBrush := func(slug string, task *core.Task) *platform.Zhs {
+		z := zhsOf(slug)
+		if task != nil {
+			z.SetVideoSink(func(name string, pct float64, played, dur int) {
+				if pct >= 100 {
+					task.RemoveVideo(name)
+				} else {
+					task.SetVideo(core.VideoProgress{Name: name, Pct: pct, Played: played, Duration: dur})
+				}
+			})
+		}
+		return z
 	}
 	icveOf := func(slug string) *platform.Icve {
 		ic := platform.NewIcve()
@@ -98,7 +118,7 @@ func (s *Server) Wire() {
 		}
 		switch plat {
 		case "zhs":
-			return zhsOf(slug).Brush(rows, cb)
+			return zhsBrush(slug, task).Brush(rows, cb)
 		case "icve":
 			return icveOf(slug).Brush(rows, cb)
 		case "chaoxing":
@@ -221,9 +241,10 @@ func (s *Server) Wire() {
 				name = "计划任务"
 			}
 			acc := core.JStr(payload, "account")
-			s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
+			t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
 				return s.runTask(t, action, payload, cb)
 			})
+			t.SetPayload(payload)
 		})
 	// 登录态后台扫描（3 分钟）+ 真实态覆盖（对齐 Java LoginStateScanner）。
 	s.loginScanner = module.NewLoginScanner(s.root, func() []map[string]interface{} {
@@ -232,4 +253,16 @@ func (s *Server) Wire() {
 		}
 		return s.VerifyFn()
 	})
+	// 重启续跑：Wire 完成后注入执行体，把恢复出来的任务重新入队。
+	// action 从保存的 payload 里取（提交时 d["action"] 即动作名）。
+	if n := s.queue.Resume(func(t *core.Task, payload map[string]interface{}, cb func(string, float64, string)) error {
+		action := core.JStr(payload, "action")
+		if action == "" {
+			action = t.Action
+		}
+		s.log("info", fmt.Sprintf("续跑任务 %s（%s）", t.ID, action))
+		return s.runTask(t, action, payload, cb)
+	}); n > 0 {
+		s.log("info", fmt.Sprintf("服务重启，已恢复 %d 个未完成任务继续运行", n))
+	}
 }

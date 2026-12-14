@@ -28,7 +28,11 @@ type AiAnswerClient struct {
 	client      *http.Client
 	lastRequest time.Time
 	mu          sync.Mutex
+	bank        *core.AiBank // AI 答题缓存：答过的题落盘，命中不再请求 AI
 }
+
+// SetBank 注入 AI 题库缓存（题库→手动→AI题库→AI实时）。
+func (a *AiAnswerClient) SetBank(b *core.AiBank) { a.bank = b }
 
 type aiProvider struct{ Endpoint, Key, Model string }
 
@@ -139,6 +143,44 @@ func (a *AiAnswerClient) Answer(qs []AiQuestion) []string {
 	if !a.enabled || len(qs) == 0 {
 		return out
 	}
+	// AI 题库（ai-answers.json）优先：命中的题直接用缓存答案，不再请求 AI。
+	// 未命中的题才进入下面的批量/单题实时查询。
+	need := make([]int, 0, len(qs))
+	for i, q := range qs {
+		if a.bank != nil {
+			if cached := a.bank.Get(q.Title); cached != "" {
+				out[i] = cached
+				continue
+			}
+		}
+		need = append(need, i)
+	}
+	if len(need) == 0 {
+		return out
+	}
+	// 用 need 子集走原来的批量/单题逻辑，答案写回对应原始下标。
+	sub := make([]AiQuestion, 0, len(need))
+	for _, i := range need {
+		sub = append(sub, qs[i])
+	}
+	subOut := a.answerLive(sub)
+	for k, i := range need {
+		ans := ""
+		if k < len(subOut) {
+			ans = subOut[k]
+		}
+		out[i] = ans
+		// AI 实时答出的题写入 AI 题库，下次直接命中。
+		if ans != "" && a.bank != nil {
+			a.bank.Put(qs[i].Title, ans)
+		}
+	}
+	return out
+}
+
+// answerLive 真正请求 AI（批量 + 单题），返回与入参一一对应的答案。
+func (a *AiAnswerClient) answerLive(qs []AiQuestion) []string {
+	out := make([]string, len(qs))
 	plain, alone := []int{}, []int{}
 	for i, q := range qs {
 		if a.batch > 1 && !strings.Contains(q.Title, "<img") {

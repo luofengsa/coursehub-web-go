@@ -81,7 +81,55 @@ tr:last-child td{border-bottom:0}
 .toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:11px 20px;border-radius:50px;font-size:13px;font-weight:600;opacity:0;transition:.2s;pointer-events:none;z-index:99}
 .toast.show{opacity:1}
 textarea{width:100%;min-height:90px;background:var(--bg);border:1px solid var(--stroke);color:var(--text);border-radius:9px;padding:10px;font-family:inherit;font-size:13px;resize:vertical}
-@media(max-width:900px){.g3,.g4,.g2{grid-template-columns:1fr}.sidebar{width:64px;padding:12px 8px}.brand span,.nav button span:not(.ic),.side-foot{display:none}.main{padding:20px 16px}}
+/* 表格窄屏横向滚动，避免撑破布局 */
+#cList,#hList,#tList,#bcList,#proxyList,.card{overflow-x:auto;max-width:100%}
+th,td{white-space:normal;overflow-wrap:anywhere}
+/* 右侧跟随悬浮操作条（作业页） */
+.fab{position:fixed;right:22px;bottom:26px;z-index:80;display:none;flex-direction:column;gap:8px;align-items:flex-end}
+.fab.show{display:flex}
+.fab button{border:0;border-radius:50px;padding:13px 18px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.18);white-space:nowrap}
+.fab .fab-main{background:var(--hi);color:var(--hi-fg)}
+.fab .fab-main:hover{filter:brightness(1.08)}
+.fab .fab-sub{background:var(--surface);color:var(--text);border:1px solid var(--stroke);font-size:12px;padding:9px 14px}
+.fab .fab-badge{position:absolute;top:-8px;left:-8px;background:var(--err);color:#fff;border-radius:50%;min-width:20px;height:20px;font-size:11px;display:grid;place-items:center;padding:0 5px}
+.fab-wrap{position:relative;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+@media(max-width:600px){.fab{right:12px;bottom:14px}.fab button{padding:11px 14px}}
+/* 任务队列表格：列宽固定、文本省略号、进度条与操作列对齐 */
+.taskTable{table-layout:fixed;width:100%}
+.taskTable th,.taskTable td{vertical-align:middle;padding:9px 10px;overflow:hidden}
+.taskTable .tt-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.taskTable .tt-acc{max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.taskTable .tt-prog{min-width:130px}
+.taskTable .tt-prog .bar{min-width:70px}
+.taskTable .tt-detail{min-width:180px;width:32%}
+.taskTable .tt-msg{margin-top:3px;white-space:normal;word-break:break-all;line-height:1.35;max-height:2.7em;overflow:hidden}
+.taskTable .tt-act{width:64px;text-align:right;white-space:nowrap}
+@media(max-width:600px){.taskTable{table-layout:auto;min-width:640px}.taskTable .tt-detail{min-width:160px}}
+/* 平板：侧栏收窄 */
+@media(max-width:1100px){.main{padding:22px 20px 60px}.g4{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:900px){.g3,.g4,.g2{grid-template-columns:1fr}.sidebar{width:64px;padding:12px 8px}.brand span,.nav button span:not(.ic),.side-foot{display:none}.main{padding:20px 16px}
+  .topbar{flex-direction:column;align-items:stretch}.top-actions{flex-wrap:wrap}.top-actions #accSel,.global-acc{min-width:0;width:100%;max-width:100%}
+  .dash-acc-wrap{flex-direction:column;align-items:stretch}.dash-acc-wrap b{font-size:14px}
+  .card{padding:16px}.metric .val{font-size:26px}}
+/* 手机：侧栏转为顶部紧凑导航 */
+@media(max-width:600px){
+  .layout{flex-direction:column}
+  .sidebar{width:100%;height:auto;position:static;flex-direction:row;flex-wrap:wrap;padding:8px;gap:4px;border-right:0;border-bottom:1px solid var(--stroke)}
+  .brand{width:100%;padding:2px 4px 8px}.brand span{display:inline}
+  .nav{flex-direction:row;flex-wrap:wrap;gap:4px;overflow:visible;width:100%}
+  .nav button{width:auto;flex:1 1 auto;justify-content:center;padding:8px}
+  .nav button span:not(.ic){display:none}
+  .side-foot{display:none}
+  .main{padding:16px 12px 80px;max-width:100%}
+  .topbar h1{font-size:20px}
+  .card{padding:13px;border-radius:11px}
+  /* 登录弹窗自适应窄屏 */
+  #loginModal>div{width:calc(100vw - 24px)!important;max-width:440px;max-height:92vh;overflow-y:auto}
+  #lmQr{width:min(220px,60vw)!important;height:auto!important}
+  input,select{max-width:100%}
+  .toolbar>*{flex:1 1 auto;min-width:0}
+  .logline{gap:6px}.logline .lv{width:40px}
+}
 </style>
 </head>
 <body>
@@ -104,6 +152,12 @@ textarea{width:100%;min-height:90px;background:var(--bg);border:1px solid var(--
   </main>
 </div>
 <div class="toast" id="toast"></div>
+<div class="fab" id="hwFab">
+  <div class="fab-wrap">
+    <button class="fab-main" id="fabMain" onclick="fabPrimary()" title="提交勾选的内容">📤 提交 <span class="fab-badge" id="hwFabCount" style="display:none">0</span></button>
+    <button class="fab-sub" onclick="scrollTo({top:0,behavior:'smooth'})" title="回到顶部">↑ 顶部</button>
+  </div>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

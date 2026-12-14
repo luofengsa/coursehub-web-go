@@ -17,6 +17,16 @@ type ConfigField struct {
 	Platform string `json:"platform"`
 	Value    string `json:"value"`
 	Locked   bool   `json:"locked,omitempty"`
+	Secret   bool   `json:"secret,omitempty"` // 密钥字段：Value 返回掩码，保存时忽略未改动的掩码
+}
+
+// secretMask 密钥字段对外展示的掩码（用户未改动时原样提交，后端据此跳过写盘）。
+const secretMask = "••••••••"
+
+// secretKeys 需要隐藏明文的配置项（section.key）。
+var secretKeys = map[string]bool{
+	"question_bank.token": true,
+	"ai_answer.key":       true,
 }
 
 // ConfigFields 全局配置项（对齐 Java Web 的 CONFIG_FIELDS + 新增 AI/验证码）。
@@ -24,6 +34,7 @@ var ConfigFields = [][]string{
 	// 智慧树
 	{"plats", "zhs_jobs", "并发数", "int", "zhs"},
 	{"plats", "zhs_speed", "视频倍速", "double", "zhs"},
+	{"plats", "zhs_ai_speed", "AI智课倍速", "double", "zhs"},
 	{"ai", "learn_optional", "学习可选任务", "bool", "zhs"},
 	{"ai", "video_threshold", "AI视频阈值", "int", "zhs"},
 	// 智慧职教
@@ -71,11 +82,12 @@ var ConfigFields = [][]string{
 var lockedKeys = map[string]bool{"chaoxing_speed": true, "icve_speed": true}
 var defaults = map[string]string{
 	"plats.zhs_jobs": "1", "plats.zhs_speed": "4", "ai.learn_optional": "true", "ai.video_threshold": "90",
-	"plats.icve_jobs": "3", "plats.icve_speed": "1.0",
+	"plats.zhs_ai_speed": "10",
+	"plats.icve_jobs":    "3", "plats.icve_speed": "1.0",
 	"plats.chaoxing_jobs": "8", "plats.chaoxing_speed": "1.0",
 	"stealth.adaptive": "true", "stealth.rest_every": "6", "stealth.rest_seconds": "15-30",
 	"stealth.night_off": "false", "stealth.night_from": "0", "stealth.night_to": "6",
-	"stealth.max_per_day": "0", "stealth.device_tag": "zhs",
+	"stealth.max_per_day": "0", "stealth.device_tag": "Chrome/131-Win64-PC01",
 	"homework.enable": "false", "homework.threshold": "100", "homework.max_submit": "2", "homework.require_all": "true",
 	"question_bank.enabled": "true", "question_bank.token": "", "question_bank.url": "https://tk.enncy.cn/query",
 	"ai_answer.enabled": "false", "ai_answer.endpoint": "", "ai_answer.key": "", "ai_answer.model": "",
@@ -131,6 +143,17 @@ func (c *Config) GetInt(section, key string, def int) int {
 		return def
 	}
 	return n
+}
+func (c *Config) GetFloat(section, key string, def float64) float64 {
+	v := c.Get(section, key)
+	if v == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 func (c *Config) GetBool(section, key string, def bool) bool {
 	v := c.Get(section, key)
@@ -204,8 +227,13 @@ func atomicWrite(path string, data []byte) error {
 func (c *Config) Fields() []ConfigField {
 	out := []ConfigField{}
 	for _, f := range ConfigFields {
+		val := c.Get(f[0], f[1])
+		secret := secretKeys[f[0]+"."+f[1]]
+		if secret && val != "" {
+			val = secretMask // 有值：只回掩码，不泄露明文；空值仍回空（表示未设置）
+		}
 		out = append(out, ConfigField{Section: f[0], Key: f[1], Label: f[2], Type: f[3],
-			Platform: f[4], Value: c.Get(f[0], f[1]), Locked: lockedKeys[f[1]]})
+			Platform: f[4], Value: val, Locked: lockedKeys[f[1]], Secret: secret})
 	}
 	return out
 }
@@ -226,7 +254,12 @@ func (c *Config) SaveFields(items []interface{}) (int, error) {
 		if sec == "" || key == "" || lockedKeys[key] {
 			continue
 		}
-		lines = applySet(lines, sec, key, JStr(m, "value"))
+		val := JStr(m, "value")
+		// 密钥字段：用户未改动（提交的是掩码）则跳过，避免把真实密钥覆盖成掩码。
+		if secretKeys[sec+"."+key] && val == secretMask {
+			continue
+		}
+		lines = applySet(lines, sec, key, val)
 		n++
 	}
 	if n == 0 {

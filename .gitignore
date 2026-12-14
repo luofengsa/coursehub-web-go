@@ -36,3 +36,5 @@ code-backup-*/
 *.test
 *.out
 coverage.txt
+
+current.txt

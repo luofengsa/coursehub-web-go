@@ -29,6 +29,7 @@ type Server struct {
 	queue    *core.TaskQueue
 	config   *core.Config
 	manual   *core.ManualBank
+	aiBank   *core.AiBank // AI 答题缓存（AI 答过的题落盘）
 	logs     []map[string]interface{}
 	mu       sync.RWMutex
 	nextID   atomic.Uint64
@@ -61,8 +62,9 @@ type Server struct {
 func NewServer(root string) *Server {
 	dataDir := filepath.Join(root, "web-data")
 	s := &Server{
-		root: root, profiles: core.NewProfiles(root), queue: core.NewTaskQueue(4),
-		config: core.GlobalConfig(root), manual: core.NewManualBank(root),
+		root: root, profiles: core.NewProfiles(root),
+		queue:  core.NewTaskQueueWithPersist(4, filepath.Join(dataDir, "tasks.json")),
+		config: core.GlobalConfig(root), manual: core.NewManualBank(root), aiBank: core.NewAiBank(root),
 		logs: []map[string]interface{}{}, webDataDir: dataDir,
 	}
 	s.proxyPool = module.NewProxyPool(filepath.Join(dataDir, "proxies.json"))
@@ -228,26 +230,22 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				out = core.M("platform", plat, "count", len(outMaps), "courses", outMaps, "cached", true)
 				break
 			}
-			rows := []core.CourseRow{}
 			plats := []string{"zhs", "icve", "chaoxing"}
 			if plat != "" && plat != "all" {
 				plats = []string{plat}
 			}
-			if s.CoursesFn != nil {
-				for _, p := range plats {
-					rs, err := s.CoursesFn(p, acc, deep)
-					if err != nil {
-						s.log("warn", p+" 课程读取失败："+err.Error())
-						continue
-					}
-					rows = append(rows, rs...)
-				}
+			if acc == "" {
+				// 全部账号：逐账号扫描 → 各自写缓存 → 聚合结果并打账号标签。
+				courses := s.scanCoursesAllAccounts(plats, deep)
+				out = core.M("platform", plat, "count", len(courses), "courses", courses, "cached", false)
+				break
 			}
+			rows := s.scanCoursesForAccount(plats, acc, deep)
 			courses := s.courseMaps(rows)
-			if s.cacheStore != nil && acc != "" {
+			if s.cacheStore != nil {
 				s.cacheStore.Write(slug, "courses_cache.json", courses)
 			}
-			out = core.M("platform", plat, "count", len(rows), "courses", courses, "cached", false)
+			out = core.M("platform", plat, "count", len(courses), "courses", courses, "cached", false)
 		case "/api/homework":
 			plat, acc := q.Get("platform"), q.Get("account")
 			undone := q.Get("only_undone") == "1"
@@ -272,26 +270,17 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				out = core.M("count", len(outMaps), "items", outMaps, "cached", true)
 				break
 			}
-			items := []core.HomeworkItem{}
 			plats := []string{"zhs", "icve", "chaoxing"}
 			if plat != "" && plat != "all" {
 				plats = []string{plat}
 			}
-			if s.HomeworkFn != nil {
-				for _, p := range plats {
-					items = append(items, s.HomeworkFn(p, acc)...)
-				}
+			if acc == "" {
+				items := s.scanHomeworkAllAccounts(plats, undone)
+				out = core.M("count", len(items), "items", items, "cached", false)
+				break
 			}
-			outMaps := []map[string]interface{}{}
-			for _, h := range items {
-				if undone && (containsAny(h.State, "已完成", "已提交")) {
-					continue
-				}
-				outMaps = append(outMaps, core.M("platform", h.Platform, "course", h.Course, "name", h.Name,
-					"state", h.State, "key", h.Key, "courseIndex", h.CourseIndex,
-					"platform_name", platName(h.Platform), "extra", h.Extra))
-			}
-			if s.cacheStore != nil && acc != "" {
+			outMaps := s.scanHomeworkForAccount(plats, acc, undone)
+			if s.cacheStore != nil {
 				s.cacheStore.Write(slug, "homework_cache.json", outMaps)
 			}
 			out = core.M("count", len(outMaps), "items", outMaps, "cached", false)
@@ -310,6 +299,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			if out == nil {
 				out = core.M("error", "not found")
+			} else if m, ok := out.(map[string]interface{}); ok && core.JStr(m, "state") == "success" {
+				// 扫码刚成功：立刻作废旧的三态缓存，前端下一次刷新即可看到 VALID。
+				s.InvalidateVerify()
 			}
 		case "/api/proxies":
 			out = core.M("items", s.proxyPool.List(), "stats", s.proxyPool.Stats())
@@ -331,7 +323,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if slug == "" {
 				slug = "default"
 			}
-			out = core.M("ok", true, "slug", slug, "nickname", s.loginScanner.Nickname(slug))
+			out = core.M("ok", true, "slug", slug,
+				"nickname", s.loginScanner.Nickname(slug), // 学习通（兼容旧字段）
+				"zhs_nickname", s.loginScanner.ZhsNickname(slug)) // 智慧树
 		default:
 			out = core.M("error", "not found", "path", path)
 		}
@@ -383,9 +377,26 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				out = core.M("ok", true, "slug", slug)
 			}
 		case "/api/accounts/switch":
-			out = core.M("ok", s.profiles.Switch(core.JStr(d, "slug")) == nil)
+			ok := s.profiles.Switch(core.JStr(d, "slug")) == nil
+			if ok {
+				s.InvalidateVerify()
+			}
+			out = core.M("ok", ok)
+		case "/api/accounts/rename":
+			slug, name := core.JStr(d, "slug"), core.JStr(d, "name")
+			if err := s.profiles.SetDisplayName(slug, name); err != nil {
+				out = core.M("ok", false, "error", err.Error())
+				status = http.StatusBadRequest
+			} else {
+				s.log("info", fmt.Sprintf("账号 %s 重命名为 %s", slug, name))
+				out = core.M("ok", true, "slug", slug, "name", name)
+			}
 		case "/api/accounts/delete":
-			out = core.M("ok", s.profiles.Delete(core.JStr(d, "slug")))
+			ok := s.profiles.Delete(core.JStr(d, "slug"))
+			if ok {
+				s.InvalidateVerify()
+			}
+			out = core.M("ok", ok)
 		case "/api/tasks/submit":
 			action := core.JStr(d, "action")
 			if action == "doHomework" {
@@ -397,9 +408,17 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			name := core.JStr(d, "name")
 			acc := core.JStr(d, "account")
+			// 智慧树同账号禁止并发刷课：协议实测 -j2 会持续 -10 并在 4 分钟内触发 -12 验证码。
+			if action == "brush" && core.JStr(d, "platform") == "zhs" && s.zhsBrushBusy(acc) {
+				out = core.M("error", "该账号已有智慧树刷课任务在运行；智慧树同账号并发会触发风控，请等当前任务结束后再提交")
+				status = http.StatusConflict
+				break
+			}
 			t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
 				return s.runTask(t, action, d, cb)
 			})
+			// 保存提交参数：服务重启后据此重建任务执行体续跑。
+			t.SetPayload(d)
 			out = core.M("ok", true, "task_id", t.ID)
 		case "/api/tasks/cancel":
 			out = core.M("ok", s.queue.Cancel(core.JStr(d, "id")))
@@ -411,13 +430,20 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/login/password":
 			if s.LoginPwdFn != nil {
 				ok, msg := s.LoginPwdFn(core.JStr(d, "slug"), core.JStr(d, "username"), core.JStr(d, "password"))
+				if ok {
+					s.InvalidateVerify()
+				}
 				out = core.M("ok", ok, "message", msg)
 			} else {
 				out = core.M("ok", false, "message", "未实现")
 			}
 		case "/api/login/icve/token":
 			if s.SaveTokenFn != nil {
-				out = core.M("ok", s.SaveTokenFn(core.JStr(d, "slug"), core.JStr(d, "token")) == nil)
+				ok := s.SaveTokenFn(core.JStr(d, "slug"), core.JStr(d, "token")) == nil
+				if ok {
+					s.InvalidateVerify()
+				}
+				out = core.M("ok", ok)
 			} else {
 				out = core.M("ok", false)
 			}
@@ -459,8 +485,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("ok", s.scheduler.Toggle(core.JStr(d, "id"), on))
 		case "/api/qrlogin/import":
 			out = s.importCookies(d)
+			if m, ok := out.(map[string]interface{}); ok && m["ok"] == true {
+				s.InvalidateVerify()
+			}
 		case "/api/qrlogin/clear":
 			out = s.clearLogin(d)
+			if m, ok := out.(map[string]interface{}); ok && m["ok"] == true {
+				s.InvalidateVerify()
+			}
 		default:
 			out = core.M("error", "not found", "path", path)
 		}
@@ -541,6 +573,18 @@ func (s *Server) verifyAccounts() []map[string]interface{} {
 	return items
 }
 
+// InvalidateVerify 登录态发生变化（扫码/密码/token/导入/删除/切换）后主动作废旧缓存，
+// 让下一次 /api/accounts、/api/accounts/verify 立即重新探测，不再展示登录前的陈旧状态。
+func (s *Server) InvalidateVerify() {
+	s.verifyMu.Lock()
+	s.verifyLast = nil
+	s.verifyAt = time.Time{}
+	s.verifyMu.Unlock()
+	if s.loginScanner != nil {
+		s.loginScanner.Invalidate()
+	}
+}
+
 // updateRepo 更新检查的 GitHub 仓库（构建时可用 -ldflags "-X coursehub/internal/web.updateRepo=..." 覆盖）。
 var updateRepo = "qzuser/coursehub-web-go"
 
@@ -554,11 +598,14 @@ func (s *Server) checkUpdate() map[string]interface{} {
 	req.Header.Set("User-Agent", "CourseHub-UpdateCheck")
 	resp, err := client.Do(req)
 	if err != nil {
-		return core.M("ok", false, "message", err.Error(), "current", cur)
+		return core.M("ok", false, "message", "无法连接更新服务器，请检查网络后重试", "current", cur)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 404 {
+		return core.M("ok", false, "message", "当前未配置发布源或暂无公开版本", "current", cur)
+	}
 	if resp.StatusCode != 200 {
-		return core.M("ok", false, "message", fmt.Sprintf("HTTP %d", resp.StatusCode), "current", cur)
+		return core.M("ok", false, "message", fmt.Sprintf("更新服务返回 HTTP %d", resp.StatusCode), "current", cur)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 限制 1MB，避免异常响应打爆内存
 	o := core.JObj(core.Parse(string(raw)))
@@ -569,8 +616,8 @@ func (s *Server) checkUpdate() map[string]interface{} {
 
 func pathIsHealth(p string) bool { return p == "/api/health" }
 
-// validateHomeworkSelection 校验作业选择：支持智慧树（zhs:）与学习通课程作业（cxhw:）。
-// 学习通章节检测（cx:）由刷课流程处理，不在本地作业队列作答。
+// validateHomeworkSelection 校验作业选择：支持智慧树（zhs:）、学习通课程作业（cxhw:）。
+// 学习通章节检测（cx:）也在本地作业队列作答（由 AnswerChapterWork 处理）。
 func validateHomeworkSelection(d map[string]interface{}) error {
 	keys := core.JArr(d["keys"])
 	if len(keys) == 0 {
@@ -663,9 +710,11 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 				}, t)
 				if err != nil {
 					mu.Lock()
-					failed = append(failed, row.Name)
+					failed = append(failed, row.Name+"："+err.Error())
 					mu.Unlock()
-					s.log("warn", row.Name+" 刷课失败："+err.Error())
+					s.log("err", row.Name+" 刷课失败："+err.Error())
+					// 具体失败原因同步写到任务详情（浏览器任务面板可见），不只写服务控制台。
+					cb(row.Name, 100, "刷课失败："+err.Error())
 				}
 			}(i, r)
 		}
@@ -704,6 +753,30 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 	return fmt.Errorf("未知动作：%s", action)
 }
 
+// zhsBrushBusy 判断指定账号是否已有运行/排队的智慧树刷课任务。
+// 智慧树同账号多开令牌互斥（协议实测 -j2 四分钟触发 -12），必须串行。
+func (s *Server) zhsBrushBusy(acc string) bool {
+	slug := s.resolveAccount(acc)
+	for _, t := range s.queue.List("") {
+		st := core.JStr(t, "status")
+		if st != "queued" && st != "running" || core.JStr(t, "type") != "brush" {
+			continue
+		}
+		// 只限制智慧树的 brush：payload 带 platform=zhs 才算；空/其它平台不拦。
+		if pv, ok := t["payload"].(map[string]interface{}); ok {
+			if core.JStr(pv, "platform") != "zhs" {
+				continue
+			}
+		} else {
+			continue
+		}
+		if s.resolveAccount(core.JStr(t, "account")) == slug {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) accountList() []map[string]interface{} {
 	out := []map[string]interface{}{}
 	for _, p := range s.profiles.List() {
@@ -722,6 +795,87 @@ func (s *Server) courseMaps(rows []core.CourseRow) []map[string]interface{} {
 		out = append(out, core.M("platform", r.Platform, "key", r.Key, "name", name,
 			"total", r.Total, "done", r.Done, "pct", r.Pct(), "status", r.Status,
 			"brushable", r.Brushable(), "platform_name", platName(r.Platform)))
+	}
+	return out
+}
+
+// scanCoursesForAccount 单账号扫描（保留原有行为）。
+func (s *Server) scanCoursesForAccount(plats []string, acc string, deep bool) []core.CourseRow {
+	rows := []core.CourseRow{}
+	if s.CoursesFn == nil {
+		return rows
+	}
+	for _, p := range plats {
+		rs, err := s.CoursesFn(p, acc, deep)
+		if err != nil {
+			s.log("warn", p+" 课程读取失败："+err.Error())
+			continue
+		}
+		rows = append(rows, rs...)
+	}
+	return rows
+}
+
+// scanCoursesAllAccounts 全部账号扫描：每个 slug 独立调用扫描函数并写自己的缓存，
+// 聚合结果每行补 account/accountName（与 allAccountsCache 一致），供前端分组展示与按账号提交。
+func (s *Server) scanCoursesAllAccounts(plats []string, deep bool) []map[string]interface{} {
+	out := []map[string]interface{}{}
+	for _, p := range s.profiles.List() {
+		slug, name := p[0], p[1]
+		rows := s.scanCoursesForAccount(plats, slug, deep)
+		maps := s.courseMaps(rows)
+		if s.cacheStore != nil {
+			s.cacheStore.Write(slug, "courses_cache.json", maps)
+		}
+		for _, m := range maps {
+			cp := make(map[string]interface{}, len(m)+2)
+			for k, v := range m {
+				cp[k] = v
+			}
+			cp["account"], cp["accountName"] = slug, name
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+// scanHomeworkForAccount 单账号作业扫描（保留原有行为）。
+func (s *Server) scanHomeworkForAccount(plats []string, acc string, undone bool) []map[string]interface{} {
+	items := []core.HomeworkItem{}
+	if s.HomeworkFn != nil {
+		for _, p := range plats {
+			items = append(items, s.HomeworkFn(p, acc)...)
+		}
+	}
+	out := []map[string]interface{}{}
+	for _, h := range items {
+		if undone && containsAny(h.State, "已完成", "已提交") {
+			continue
+		}
+		out = append(out, core.M("platform", h.Platform, "course", h.Course, "name", h.Name,
+			"state", h.State, "key", h.Key, "courseIndex", h.CourseIndex,
+			"platform_name", platName(h.Platform), "extra", h.Extra))
+	}
+	return out
+}
+
+// scanHomeworkAllAccounts 全部账号作业扫描：逐账号扫描 → 写各自缓存 → 聚合结果打账号标签。
+func (s *Server) scanHomeworkAllAccounts(plats []string, undone bool) []map[string]interface{} {
+	out := []map[string]interface{}{}
+	for _, p := range s.profiles.List() {
+		slug, name := p[0], p[1]
+		maps := s.scanHomeworkForAccount(plats, slug, undone)
+		if s.cacheStore != nil {
+			s.cacheStore.Write(slug, "homework_cache.json", maps)
+		}
+		for _, m := range maps {
+			cp := make(map[string]interface{}, len(m)+2)
+			for k, v := range m {
+				cp[k] = v
+			}
+			cp["account"], cp["accountName"] = slug, name
+			out = append(out, cp)
+		}
 	}
 	return out
 }

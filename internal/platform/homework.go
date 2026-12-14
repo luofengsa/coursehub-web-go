@@ -30,14 +30,17 @@ func (s *Zhs) examSso() error {
 	}
 	loc := s.http.Location(r)
 	if r.Status == 302 && strings.Contains(loc, "ticket=") {
-		if _, err := s.http.Get(loc, nil); err != nil {
+		// 必须手动跟随 ticket 的 302 链并每步吸收 Set-Cookie：
+		// 普通 Get 由 http.Client 自动跟随，中间 302 上的 Set-Cookie 不会出现在最终响应里，
+		// studentexam 域 SESSION 种不上，getStudentHomework 就返回 401 Forbidden（扫不到作业）。
+		if _, err := s.http.GetFollowCookies(loc, 10); err != nil {
 			return err
 		}
 		s.ssoDone = true
 		s.debug("ok", "作业域 CAS 认证通过")
 		return nil
 	}
-	return fmt.Errorf("作业域 CAS 认证失败（CASTGC 过期，需重新扫码登录）")
+	return fmt.Errorf("智慧树登录态已过期，作业无法访问——请到「平台登录」页对该账号重新扫码登录后再做作业")
 }
 
 // VerifyLogin 登录态探测：CASTGC 换票判断 → VALID/EXPIRED/NONE。
@@ -515,8 +518,14 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		eid, ans string
 		qtype    int
 	}
-	answers := []answer{}
-	missing := 0
+	// 先收集题目 + 题库答案，题库未命中的统一走 AI 兜底（与学习通答题链一致：题库→AI）。
+	type hwQuestion struct {
+		eid, title       string
+		qtype            int
+		optIDs, optTexts []string
+		raw              string
+	}
+	parsed := make([]hwQuestion, 0, len(questions))
 	for _, q := range questions {
 		if cancelled() {
 			return nil
@@ -531,16 +540,52 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 			optTexts = append(optTexts, core.JStr(opt, "content"))
 		}
 		raw := bankQuery(title, qtype, s.token, s.stateDir, s.root)
-		ans := BankToAnswer(raw, qtype, optIDs, optTexts)
+		// 题库未命中先查手动题库，再走 AI（优先级：题库→手动→AI题库→AI实时）。
+		if strings.TrimSpace(raw) == "" && s.manual != nil {
+			raw = s.manual.Get(title)
+		}
+		parsed = append(parsed, hwQuestion{eid, title, qtype, optIDs, optTexts, raw})
+	}
+	// AI 兜底：题库未命中的题批量提问，回填 raw 后统一走 BankToAnswer。
+	if s.ai != nil && s.ai.Available() {
+		miss, midx := []AiQuestion{}, []int{}
+		for i, p := range parsed {
+			if strings.TrimSpace(p.raw) != "" {
+				continue
+			}
+			// 题型映射：3=填空，2=多选，其余单选；判断题按选项内容由 AI 判断。
+			code := "0"
+			if p.qtype == 3 {
+				code = "2"
+			} else if p.qtype == 2 {
+				code = "1"
+			}
+			miss = append(miss, AiQuestion{Type: code, Title: p.title, Options: p.optTexts})
+			midx = append(midx, i)
+		}
+		if len(miss) > 0 {
+			cb(hw.Name, float64(idx)*100/float64(total), fmt.Sprintf("题库未命中 %d 题，AI 查询中…", len(miss)))
+			got := s.ai.Answer(miss)
+			for j, a := range got {
+				if j < len(midx) && strings.TrimSpace(a) != "" {
+					parsed[midx[j]].raw = a
+				}
+			}
+		}
+	}
+	answers := []answer{}
+	missing := 0
+	for _, p := range parsed {
+		ans := BankToAnswer(p.raw, p.qtype, p.optIDs, p.optTexts)
 		if ans == "" {
 			missing++
-			short := title
+			short := p.title
 			if len(short) > 20 {
 				short = short[:20]
 			}
 			cb(hw.Name, float64(idx)*100/float64(total), "题目无答案："+short)
 		}
-		answers = append(answers, answer{eid, ans, qtype})
+		answers = append(answers, answer{p.eid, ans, p.qtype})
 	}
 	if missing > 0 { // require_all 默认 true
 		s.debug("warn", fmt.Sprintf("%s：%d/%d 题无答案，整份跳过", hw.Name, missing, len(questions)))

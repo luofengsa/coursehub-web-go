@@ -1,0 +1,295 @@
+package platform
+
+import (
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	"coursehub/internal/core"
+)
+
+// 由 chaoxing_brush.go 物理拆分而来（同包，行为不变）：学习通章节检测(workid)答题链。
+
+func parseCxQuestions(page string) (url.Values, []cxQuestion, bool) {
+	form := url.Values{}
+	for _, tag := range reNamedInput.FindAllString(page, -1) {
+		n := attrOf(tag, "name")
+		if n == "" || strings.Contains(n, "answer") {
+			continue
+		}
+		form.Set(n, attrOf(tag, "value"))
+	}
+	noNeed := strings.Contains(page, "教师未创建完成") || strings.Contains(page, "已批阅")
+	decoder := NewFontDecoder(page)
+	questions := []cxQuestion{}
+	starts := reQBlockStart.FindAllStringSubmatchIndex(page, -1)
+	for i, loc := range starts {
+		qid := page[loc[2]:loc[3]]
+		end := len(page)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		seg := page[loc[1]:end]
+		code := ""
+		if m := reQTiMu.FindStringSubmatch(seg); len(m) >= 2 {
+			code = m[1]
+		}
+		title := ""
+		if m := reQTitleBlock.FindStringSubmatch(seg); len(m) > 1 {
+			title = cleanText(m[1])
+		}
+		if decoder.Available() {
+			title = decoder.Decode(title)
+		}
+		opts := []string{}
+		if ul := reQUl.FindString(seg); ul != "" {
+			// 优先 aria-label（含完整选项文本），无则取 li 文本（对齐 XXT _extract_choices）。
+			labeled := reQLi.FindAllStringSubmatch(ul, -1)
+			if len(labeled) > 0 {
+				for _, om := range labeled {
+					o := strings.TrimSpace(om[1])
+					if decoder.Available() {
+						o = decoder.Decode(o)
+					}
+					o = strings.TrimSuffix(o, "选择")
+					if o != "" {
+						opts = append(opts, o)
+					}
+				}
+			} else {
+				for _, om := range reQLiText.FindAllStringSubmatch(ul, -1) {
+					o := cleanText(om[1])
+					if decoder.Available() {
+						o = decoder.Decode(o)
+					}
+					o = strings.TrimSuffix(strings.TrimSpace(o), "选择")
+					if o != "" {
+						opts = append(opts, o)
+					}
+				}
+			}
+		}
+		sort.Strings(opts) // 对齐 XXT：选项排序
+		questions = append(questions, cxQuestion{ID: qid, Code: code, Title: title, Opts: opts})
+	}
+	return form, questions, noNeed
+}
+
+// submitCxWorkByBank 学习通章节检测完整答题链（对齐 Java WorkAnswerService.answer / 协议 KB·新 8）。
+// 取题：GET /mooc-ans/api/work（api=1, workId 去 work- 前缀, jobid, ktoken, cpi, enc…）
+// → HTML DOM（div.singleQuesId + 字体反混淆）→ 题库/手动/AI 查答案
+// → POST /mooc-ans/work/addStudentWorkNew（原样表单字段 + answer<id> + pyFlag）。
+// 端点被封（403/无权限）时明确报错，不回退"假装完成"，避免误导。
+func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo) bool {
+	// 权威参考始终以 jobid 去 work- 前缀作为 workId；workid 仅兜底（两者可能不同）。
+	wid := strings.TrimPrefix(job.JobID, "work-")
+	if wid == "" {
+		wid = strings.TrimPrefix(job.WorkID, "work-")
+	}
+	if wid == "" {
+		return false
+	}
+	knowID := ji.KnowID
+	if knowID == "" {
+		knowID = job.KnowIDref
+	}
+	ktoken := ji.KToken
+	if ktoken == "" {
+		ktoken = job.JToken
+	}
+	u := "https://mooc1.chaoxing.com/mooc-ans/api/work?api=1&workId=" + url.QueryEscape(wid) +
+		"&jobid=" + url.QueryEscape(job.JobID) + "&originJobId=" + url.QueryEscape(job.JobID) +
+		"&needRedirect=true&skipHeader=true&knowledgeid=" + url.QueryEscape(knowID) +
+		"&ktoken=" + url.QueryEscape(ktoken) + "&cpi=" + url.QueryEscape(course.CPI) +
+		"&ut=s&clazzId=" + url.QueryEscape(course.ClazzID) +
+		"&type=&enc=" + url.QueryEscape(job.WorkEnc) + "&mooc2=1&courseid=" + url.QueryEscape(course.CourseID)
+	r, err := s.http.Get(u, map[string]string{"Referer": "https://mooc1.chaoxing.com/"})
+	if os.Getenv("CX_WORK_DEBUG") == "1" {
+		log.Printf("[chaoxing] api/work debug status=%d len=%d err=%v url=%s", r.Status, len(r.Body), err, u)
+	}
+	if err != nil || !r.OK() {
+		log.Printf("[chaoxing] 章节检测取题失败（api/work HTTP %d）：%s", r.Status, job.Name)
+		return false
+	}
+	page := r.Body
+	// 服务端拒绝/无题：403 无权限页 / [3004] 门禁 / 教师未创建 → 明确失败，不假装完成。
+	if r.Status == 403 || strings.Contains(page, "没有权限") || strings.Contains(page, "[3004]") ||
+		strings.Contains(page, "温馨提示") {
+		log.Printf("[chaoxing] 章节检测取题被服务端拒绝（403/门禁），当前账号环境无法作答：%s", job.Name)
+		return false
+	}
+	form, questions, noNeed := parseCxQuestions(page)
+	if noNeed {
+		return true // 教师未创建/已批阅 = 服务端说无需作答
+	}
+	if os.Getenv("CX_WORK_DEBUG") == "1" {
+		log.Printf("[chaoxing] api/work debug questions=%d hasSingleQuesId=%v hasTiMu=%v hasForm=%v",
+			len(questions), strings.Contains(page, "singleQuesId"), strings.Contains(page, "TiMu"), strings.Contains(page, "<form"))
+	}
+	if len(questions) == 0 {
+		return true // 无题 = 服务端无需作答
+	}
+	// 查答案：题库 → 手动 → AI。
+	qtype := func(code string) int {
+		switch code {
+		case "0":
+			return 1
+		case "1":
+			return 2
+		case "2":
+			return 3
+		case "3":
+			return 14
+		default:
+			return 1
+		}
+	}
+	raw := make([]string, len(questions))
+	for i, q := range questions {
+		raw[i] = BankQuery(q.Title, qtype(q.Code), "")
+		if raw[i] == "" && s.manual != nil {
+			raw[i] = s.manual.Get(q.Title)
+		}
+	}
+	if s.ai != nil && s.ai.Available() {
+		miss, idx := []AiQuestion{}, []int{}
+		for i, a := range raw {
+			if a == "" {
+				miss = append(miss, AiQuestion{Type: questions[i].Code, Title: questions[i].Title, Options: questions[i].Opts})
+				idx = append(idx, i)
+			}
+		}
+		if len(miss) > 0 {
+			got := s.ai.Answer(miss)
+			for k, i := range idx {
+				if k < len(got) {
+					raw[i] = got[k]
+				}
+			}
+		}
+	}
+	if s.preview != nil {
+		pq := []map[string]interface{}{}
+		for i, q := range questions {
+			pq = append(pq, core.M("title", q.Title, "answer", raw[i]))
+		}
+		s.preview(core.M("title", job.Name, "total", len(questions), "questions", pq, "phase", "已填答案"))
+	}
+	ids := []string{}
+	for i, q := range questions {
+		ans := normalizeWorkAnswer(q.Code, raw[i])
+		if ans == "" {
+			// 题型兜底：判断题(3)用 true（选项 data=true），其它用选项字母 A。
+			if q.Code == "3" {
+				ans = "true"
+			} else {
+				ans = "A"
+			}
+		}
+		form.Set("answer"+q.ID, ans)
+		form.Set("answertype"+q.ID, q.Code)
+		ids = append(ids, q.ID)
+	}
+	form.Set("answerwqbid", strings.Join(ids, ",")+",")
+	form.Set("pyFlag", "") // 提交
+	// 提交端点从 form action 取（实测章节检测也走 addStudentWorkNewWeb，带 token）。
+	// 老 Java 参考用 addStudentWorkNew 已过期，照页面 action 才不会 code-2。
+	action := ""
+	if m := reFormAction.FindStringSubmatch(page); len(m) >= 2 {
+		action = m[1]
+	} else if m := regexp.MustCompile(`(?s)<form\b[^>]*\baction="([^"]*)"`).FindStringSubmatch(page); len(m) >= 2 {
+		action = m[1]
+	}
+	if action == "" {
+		action = "addStudentWorkNewWeb"
+	}
+	if strings.HasPrefix(action, "/") {
+		action = "https://mooc1.chaoxing.com" + action
+	} else if !strings.HasPrefix(action, "http") {
+		// 相对 action（如 addStudentWorkNewWeb?...）基于 api/work 所在目录 /mooc-ans/work/
+		action = "https://mooc1.chaoxing.com/mooc-ans/work/" + strings.TrimPrefix(action, "./")
+	}
+	sep := "?"
+	if strings.Contains(action, "?") {
+		sep = "&"
+	}
+	postURL := action + sep + "ua=pc&formType=post&saveStatus=1&version=1"
+	resp, err := s.http.PostForm(postURL, form.Encode(),
+		map[string]string{"X-Requested-With": "XMLHttpRequest", "Origin": "https://mooc1.chaoxing.com", "Referer": "https://mooc1.chaoxing.com/"})
+	if os.Getenv("CX_WORK_DEBUG") == "1" {
+		log.Printf("[chaoxing] work submit debug status=%d body=%s url=%s", resp.Status, shortStr(resp.Body, 200), postURL)
+		log.Printf("[chaoxing] work submit form=%s", shortStr(form.Encode(), 800))
+	}
+	if err != nil || !resp.OK() {
+		return false
+	}
+	return core.JBool(core.JObj(core.Parse(resp.Body))["status"]) ||
+		strings.Contains(resp.Body, `"status":true`) || strings.Contains(resp.Body, `"status":1`)
+
+}
+
+// normalizeWorkAnswer 把题库/AI 返回的答案归一为章节检测服务端接受的取值。
+// 判断题(3)服务端 data=true/false；选择题(0/1)要选项字母；其它保留文本。
+func normalizeWorkAnswer(code, ans string) string {
+	a := strings.TrimSpace(ans)
+	if a == "" {
+		return ""
+	}
+	if code == "3" {
+		low := strings.ToLower(strings.TrimSpace(a))
+		// 词表对齐 XueXiTong-Plus/answer.py:561-586（含 √/×、t/f、1/0、yes/no）。
+		// 先判否定（"错误/不正确"比"正确"更具体，避免"正确答案是错误"被前缀误判）。
+		falseWords := []string{"false", "错", "错误", "不正确", "不对", "否", "no", "n", "f", "0", "×"}
+		trueWords := []string{"true", "对", "正确", "是", "yes", "y", "t", "1", "√"}
+		for _, w := range falseWords {
+			if low == w || strings.Contains(low, w) {
+				return "false"
+			}
+		}
+		for _, w := range trueWords {
+			if low == w || strings.Contains(low, w) {
+				return "true"
+			}
+		}
+		return "" // 判断题无法识别 → 交给兜底
+	}
+	if code == "0" || code == "1" {
+		// 提取字母答案并排序去重（多选必须有序无重复，XXT 明确要求）。
+		letters := []rune{}
+		for _, c := range strings.ToUpper(a) {
+			if c >= 'A' && c <= 'Z' {
+				letters = append(letters, c)
+			}
+		}
+		if len(letters) > 0 {
+			return normalizeLetters(string(letters))
+		}
+	}
+	return a
+}
+
+// AnswerChapterWork 从作业队列答一道章节检测（cx: key）。
+// hw.Extra 由 ScanHomework 填充 courseId/clazzId/cpi/knowledgeid/workId/jobid/enc。
+func (s *Chaoxing) AnswerChapterWork(hw core.HomeworkItem, cb func(string, float64, string)) (string, error) {
+	e := hw.Extra
+	job := cxJob{Type: "workid", JobID: e["jobid"], WorkID: e["workId"], WorkEnc: e["enc"], Name: hw.Name}
+	course := courseInfo{CourseID: e["courseId"], ClazzID: e["clazzId"], CPI: e["cpi"]}
+	ji := cxJobInfo{KnowID: e["knowledgeid"], KToken: e["ktoken"]}
+	if cb != nil {
+		cb(hw.Name, 10, "章节检测取题中")
+	}
+	if !s.submitCxWorkByBank(job, course, ji) {
+		return "failed", fmt.Errorf("章节检测提交失败（取题被拒或答案未被接受）")
+	}
+	if cb != nil {
+		cb(hw.Name, 100, "章节检测提交成功")
+	}
+	return "submitted", nil
+}
+
+// studyEmptypage 对齐 chaoxing study_emptypage：
+// GET studentstudyAjax?courseId&clazzid&chapterId&cpi&verificationcode=&mooc2=1&microTopicId=0&editorPreview=0

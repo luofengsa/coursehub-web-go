@@ -45,7 +45,15 @@ type Zhs struct {
 	root                                          string // 数据根（exe 目录）
 	token                                         string // 题库 token
 	log                                           func(level, msg string)
+	speed                                         float64                                         // 知到视频倍速（zhs_speed），每真实秒推进的虚拟秒数
+	aiSpeed                                       float64                                         // AI智课倍速（zhs_ai_speed），polymas 资源上报专用，可高于视频倍速
+	videoSink                                     func(name string, pct float64, played, dur int) // 逐视频进度（前端实时显示）
+	ai                                            *AiAnswerClient                                 // AI 答题增强（题库未命中时兜底）
+	manual                                        *core.ManualBank                                // 手动题库（题库未命中、AI 之前）
 }
+
+// SetManual 注入手动题库（优先级：题库→手动→AI题库→AI实时）。
+func (s *Zhs) SetManual(m *core.ManualBank) { s.manual = m }
 
 func NewZhs(root, stateDir, token string, log func(level, msg string)) *Zhs {
 	if log == nil {
@@ -58,10 +66,35 @@ func NewZhs(root, stateDir, token string, log func(level, msg string)) *Zhs {
 		aiCipher:    NewAes(zhsAIKEY, zhsIV),
 		examCipher:  NewAes(zhsEXAMKEY, zhsIV),
 		stateDir:    stateDir, root: root, token: token, log: log,
+		speed:   4,
+		aiSpeed: 10,
 	}
 	s.reloadCookies()
 	return s
 }
+
+// SetSpeed 设置知到视频倍速（协议：每 sleep(1s) 真实时间推进 speed 虚拟秒）。
+func (s *Zhs) SetSpeed(v float64) {
+	if v > 0 {
+		s.speed = v
+	}
+}
+
+// SetAISpeed 设置 AI 智课倍速（polymas 专用，可高于视频倍速）。
+func (s *Zhs) SetAISpeed(v float64) {
+	if v > 0 {
+		s.aiSpeed = v
+	}
+}
+
+// SetVideoSink 绑定逐视频进度回调（对齐学习通 Configure 的 vsink）。
+// pct>=100 表示该视频完成，前端据此移除该路进度。
+func (s *Zhs) SetVideoSink(fn func(name string, pct float64, played, dur int)) {
+	s.videoSink = fn
+}
+
+// SetAI 注入 AI 答题客户端（题库/题库缓存未命中时兜底）。
+func (s *Zhs) SetAI(ai *AiAnswerClient) { s.ai = ai }
 
 func (s *Zhs) debug(level, msg string) { s.log(level, msg) }
 

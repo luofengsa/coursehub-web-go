@@ -8,17 +8,42 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"coursehub/internal/web"
 )
 
-func main() {
-	// 数据根 = exe 所在目录（便携版解压即用）
-	root, err := os.Executable()
-	if err != nil {
-		root = "."
+// dataRoot 决定数据根（profiles/、web-data/、current.txt 都落在这里）。
+// 优先级：COURSEHUB_DATA 环境变量 > exe 所在目录；但 go run . 会把 exe 放到
+// 系统临时 go-build 目录，此时回退到工作目录，避免登录态写进临时目录后"下次全丢"。
+func dataRoot() string {
+	if dir := strings.TrimSpace(os.Getenv("COURSEHUB_DATA")); dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
+		return dir
 	}
-	root = filepath.Dir(root)
+	exe, err := os.Executable()
+	if err != nil {
+		if wd, e := os.Getwd(); e == nil {
+			return wd
+		}
+		return "."
+	}
+	exeDir := filepath.Dir(exe)
+	// go run 的临时产物路径形如 <TMP>/go-build123/b001/exe/coursehub.exe。
+	tmp := filepath.Clean(os.TempDir())
+	if rel, e := filepath.Rel(tmp, exeDir); e == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		if wd, e := os.Getwd(); e == nil {
+			return wd
+		}
+	}
+	return exeDir
+}
+
+func main() {
+	// 数据根：便携版 = exe 所在目录；go run 开发态 = 工作目录。
+	root := dataRoot()
 
 	srv := web.NewServer(root)
 	srv.Wire()

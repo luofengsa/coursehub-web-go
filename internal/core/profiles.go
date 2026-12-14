@@ -48,6 +48,47 @@ type Profile struct {
 
 func (p Profile) StateDir() string { return filepath.Join(p.Dir, "state") }
 
+// NamePath 账号显示名文件（slug 是目录名不可改，显示名单独存）。
+func (p Profile) NamePath() string { return filepath.Join(p.Dir, "name.txt") }
+
+// DisplayName 读取显示名，不存在时回落到 slug。
+func (p Profile) DisplayName() string {
+	b, err := os.ReadFile(p.NamePath())
+	if err != nil {
+		return p.Slug
+	}
+	if s := strings.TrimSpace(string(b)); s != "" {
+		return s
+	}
+	return p.Slug
+}
+
+// SetDisplayName 写入显示名（只改名，不动 slug 目录，登录态不丢）。
+func (p *Profiles) SetDisplayName(slug, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("名称不能为空")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !ValidSlug(slug) {
+		return fmt.Errorf("无效的档案名：%q", slug)
+	}
+	prof := p.profileLocked(slug)
+	if _, err := os.Stat(prof.Dir); err != nil {
+		return fmt.Errorf("档案不存在：%q", slug)
+	}
+	return atomicWrite(prof.NamePath(), []byte(name))
+}
+
+// profileLocked 调用方须持锁。
+func (p *Profiles) profileLocked(slug string) Profile {
+	if !ValidSlug(slug) {
+		slug = "default"
+	}
+	return Profile{slug, filepath.Join(p.ProfilesDir(), slug)}
+}
+
 // Profiles 管理 profiles/<slug>/。
 // mu 串行化 current.txt 与档案目录的读改写，避免并发 Delete/Switch 交叉覆盖。
 type Profiles struct {
@@ -114,7 +155,7 @@ func (p *Profiles) listLocked() [][]string {
 			continue
 		}
 		slug := e.Name()
-		name := slug
+		name := Profile{slug, filepath.Join(p.ProfilesDir(), slug)}.DisplayName()
 		// created 用目录 modtime
 		created := "0"
 		if st, err := e.Info(); err == nil {
@@ -144,6 +185,8 @@ func (p *Profiles) Create(name string) (string, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0755); err != nil {
 		return "", err
 	}
+	// 保存用户输入的显示名（保留原始输入，slug 才是规范化目录名）。
+	_ = atomicWrite(filepath.Join(dir, "name.txt"), []byte(strings.TrimSpace(name)))
 	return slug, nil
 }
 
@@ -174,10 +217,7 @@ func (p *Profiles) Delete(slug string) bool {
 }
 
 func (p *Profiles) Profile(slug string) Profile {
-	if !ValidSlug(slug) {
-		slug = "default"
-	}
-	return Profile{slug, filepath.Join(p.ProfilesDir(), slug)}
+	return p.profileLocked(slug)
 }
 
 // windowsReserved 是 Windows 保留设备名（大小写不敏感），不能作为目录名。

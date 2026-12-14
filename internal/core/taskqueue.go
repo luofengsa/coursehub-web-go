@@ -1,7 +1,10 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -9,14 +12,16 @@ import (
 
 // Task 异步任务。
 type Task struct {
-	ID       string
-	Name     string
-	Account  string
-	Action   string
-	Status   string // queued/running/done/failed/cancelled
-	Progress int
-	Message  string
-	Created  int64
+	ID        string                 `json:"id"`
+	Name      string                 `json:"name"`
+	Account   string                 `json:"account"`
+	Action    string                 `json:"type"`
+	Status    string                 `json:"status"` // queued/running/done/failed/cancelled
+	Progress  int                    `json:"progress"`
+	Message   string                 `json:"message"`
+	Created   int64                  `json:"created"`
+	Payload   map[string]interface{} `json:"payload,omitempty"`   // 提交参数，供重启后续跑重建执行闭包
+	Resumable bool                   `json:"resumable,omitempty"` // 重启恢复出来、等待 web 层 Resume 重新入队
 	// 实时进度：多路视频 + 答题预览（JSON 对象）
 	Videos      []VideoProgress        `json:"videos"`
 	WorkPreview map[string]interface{} `json:"workPreview"`
@@ -38,21 +43,27 @@ type VideoProgress struct {
 // SetVideo 更新/新增一路视频进度。
 func (t *Task) SetVideo(v VideoProgress) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	v.TS = time.Now().UnixMilli()
+	changed := true
 	for i := range t.Videos {
 		if t.Videos[i].Name == v.Name {
 			t.Videos[i] = v
-			return
+			changed = false
+			break
 		}
 	}
-	t.Videos = append(t.Videos, v)
+	if changed {
+		t.Videos = append(t.Videos, v)
+	}
+	t.mu.Unlock()
+	// 高频视频进度：仅当非终态才标脏；终态快照已写，后续更新无需再落盘。
+	if t.status() != "done" && t.status() != "failed" && t.status() != "cancelled" {
+		t.notify()
+	}
 }
 
-// RemoveVideo 移除一路视频（完成）。
 func (t *Task) RemoveVideo(name string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	out := t.Videos[:0]
 	for _, v := range t.Videos {
 		if v.Name != name {
@@ -60,9 +71,12 @@ func (t *Task) RemoveVideo(name string) {
 		}
 	}
 	t.Videos = out
+	t.mu.Unlock()
+	if t.status() != "done" && t.status() != "failed" && t.status() != "cancelled" {
+		t.notify()
+	}
 }
 
-// SetPreview 设置答题预览。
 func (t *Task) SetPreview(p map[string]interface{}) {
 	cp := make(map[string]interface{}, len(p))
 	for k, v := range p {
@@ -71,6 +85,21 @@ func (t *Task) SetPreview(p map[string]interface{}) {
 	t.mu.Lock()
 	t.WorkPreview = cp
 	t.mu.Unlock()
+	if t.status() != "done" && t.status() != "failed" && t.status() != "cancelled" {
+		t.notify()
+	}
+}
+
+// SetPayload 保存任务提交参数（深拷贝），用于重启后续跑重建执行体。
+func (t *Task) SetPayload(p map[string]interface{}) {
+	cp := make(map[string]interface{}, len(p))
+	for k, v := range p {
+		cp[k] = v
+	}
+	t.mu.Lock()
+	t.Payload = cp
+	t.mu.Unlock()
+	t.notify()
 }
 
 // ToMap 返回快照：Videos/WorkPreview 必须深拷贝，否则调用方 json.Marshal 遍历时
@@ -91,13 +120,14 @@ func (t *Task) ToMap() map[string]interface{} {
 	}
 	return M("id", t.ID, "name", t.Name, "account", t.Account, "type", t.Action,
 		"status", t.Status, "progress", t.Progress, "message", t.Message, "created", t.Created,
-		"videos", videos, "workPreview", preview)
+		"videos", videos, "workPreview", preview,
+		"payload", t.Payload, "resumable", t.Resumable)
 }
 
 func (t *Task) set(status string, progress int, msg string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if isTerminal(t.Status) {
+		t.mu.Unlock()
 		return
 	}
 	t.Status = status
@@ -110,6 +140,18 @@ func (t *Task) set(status string, progress int, msg string) {
 	}
 	if msg != "" {
 		t.Message = msg
+	}
+	t.mu.Unlock()
+	t.notify()
+}
+
+// notify 把变化信号交给所属队列（无队列的裸 Task 无需持久化）。
+func (t *Task) notify() {
+	if t.q != nil {
+		select {
+		case t.q.dirtySignal <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -141,6 +183,7 @@ func (t *Task) cancel() bool {
 	t.Message = "已取消"
 	t.mu.Unlock()
 	close(t.done)
+	t.notify()
 	// 取消即终态：登记回收，避免排队/执行中被取消的任务永久驻留。
 	if t.q != nil {
 		t.q.evict(t.ID)
@@ -165,6 +208,13 @@ type TaskQueue struct {
 	terminal    []string // 已结束任务的 id，FIFO 淘汰（上限 500）
 	terminalSet map[string]bool
 	terminalMu  sync.Mutex
+
+	persistPath string        // 持久化文件（为空则不落盘）
+	flushTicker *time.Ticker  // 节流定时器（1 秒一次批量写）
+	stopFlush   chan struct{} // 关闭信号
+	dirtySignal chan struct{} // 变更信号（非阻塞投递，合并高频更新）
+	resumeFn    ResumeFunc    // 重启后重建任务执行体（由 web 层注入）
+	flushMu     sync.Mutex    // 串行化写盘，避免多个 flush 竞争同一 tmp 文件互相覆盖
 }
 
 const (
@@ -173,17 +223,223 @@ const (
 )
 
 func NewTaskQueue(n int) *TaskQueue {
+	return NewTaskQueueWithPersist(n, "")
+}
+
+// Resume 由 web 层在 Wire 完成后调用：注入重建执行体函数，并把重启恢复出来的
+// resumable 任务重新入队续跑。重复调用只会执行一次（resumeFn 幂等设置）。
+// 返回重新入队的任务数。
+func (q *TaskQueue) Resume(fn ResumeFunc) int {
+	if fn == nil {
+		return 0
+	}
+	q.resumeFn = fn
+	n := 0
+	q.tasks.Range(func(k, v interface{}) bool {
+		t := v.(*Task)
+		t.mu.Lock()
+		if !t.Resumable || t.Status != "queued" {
+			t.mu.Unlock()
+			return true
+		}
+		// 重建取消信号：load 时为避免卡住把 done 关了，续跑要换新通道。
+		t.done = make(chan struct{})
+		t.Resumable = false
+		payload := t.Payload
+		fnLocal := fn
+		// 用保存的 payload 重建执行闭包。
+		t.fn = func(tt *Task, cb func(string, float64, string)) error {
+			return fnLocal(tt, payload, cb)
+		}
+		t.mu.Unlock()
+		select {
+		case q.jobs <- t:
+			n++
+		case <-t.done:
+		default:
+			// 队列满：标记为 failed，避免永久 queued。
+			t.set("failed", -1, "任务队列已满，续跑失败")
+		}
+		return true
+	})
+	if n > 0 {
+		select {
+		case q.dirtySignal <- struct{}{}:
+		default:
+		}
+	}
+	return n
+}
+
+// NewTaskQueueWithPersist 创建队列并可选启用磁盘持久化。
+// persistPath 由 Server 传入（root/web-data/tasks.json）；为空时纯内存。
+func NewTaskQueueWithPersist(n int, persistPath string) *TaskQueue {
 	if n < 1 {
 		n = 1
 	}
-	q := &TaskQueue{concurrency: n, jobs: make(chan *Task, maxQueuedTasks), terminalSet: map[string]bool{}}
+	q := &TaskQueue{concurrency: n, jobs: make(chan *Task, maxQueuedTasks), terminalSet: map[string]bool{}, persistPath: persistPath}
+	if persistPath != "" {
+		q.flushTicker = time.NewTicker(time.Second)
+		q.stopFlush = make(chan struct{})
+		q.dirtySignal = make(chan struct{}, 1)
+		q.load()
+		go q.flushLoop()
+	}
 	for i := 0; i < n; i++ {
 		go q.worker()
 	}
 	return q
 }
 
+// load 从磁盘恢复历史快照：终态任务原样回填；未终态（进程重启后 goroutine 已消失）
+// 标记为 queued + resumable，等待 web 层注入 Resume 后重新入队续跑（见 Resume）。
+func (q *TaskQueue) load() {
+	b, err := os.ReadFile(q.persistPath)
+	if err != nil {
+		return
+	}
+	var arr []map[string]interface{}
+	if json.Unmarshal(b, &arr) != nil {
+		return
+	}
+	for _, m := range arr {
+		j, err := json.Marshal(m)
+		if err != nil {
+			continue
+		}
+		var t Task
+		if json.Unmarshal(j, &t) != nil || t.ID == "" {
+			continue
+		}
+		t.done = make(chan struct{})
+		t.q = q
+		if !isTerminal(t.Status) {
+			// 未终态任务：保留为 queued 等待续跑。若没有 payload 则无法重建，标 failed。
+			if len(t.Payload) > 0 {
+				t.Status = "queued"
+				t.Message = "服务重启，等待恢复执行"
+				t.Resumable = true
+			} else {
+				t.Status = "failed"
+				t.Message = "服务重启，任务被中断（无恢复参数）"
+			}
+			close(t.done)
+		} else {
+			close(t.done)
+		}
+		q.tasks.Store(t.ID, &t)
+		q.evict(t.ID)
+	}
+	// 避免重启后新任务 id 与恢复的末段序号撞号：序号至少从恢复条数之后开始。
+	if q.seq.Load() < int64(len(arr)) {
+		q.seq.Store(int64(len(arr)))
+	}
+}
+
+func (q *TaskQueue) flushLoop() {
+	if q.flushTicker == nil {
+		return
+	}
+	defer q.flushTicker.Stop()
+	for {
+		select {
+		case <-q.flushTicker.C:
+			select {
+			case <-q.dirtySignal: // 本轮有变更，合并写一次
+				q.flush()
+			default:
+			}
+		case <-q.dirtySignal:
+			// 首个变更立即写盘，后续 1 秒内高频变化由 ticker 合并。
+			q.flush()
+			q.drainSignals()
+		case <-q.stopFlush:
+			q.drainSignals()
+			q.flush()
+			return
+		}
+	}
+}
+
+// drainSignals 清掉合并期间堆积的信号，避免一个 tick 触发多次写盘。
+func (q *TaskQueue) drainSignals() {
+	for {
+		select {
+		case <-q.dirtySignal:
+		default:
+			return
+		}
+	}
+}
+
+// Close 停止持久化循环并做最后一次写盘（优雅退出用；测试不会调用）。
+func (q *TaskQueue) Close() {
+	if q.stopFlush == nil {
+		return
+	}
+	select {
+	case <-q.stopFlush:
+		return
+	default:
+		close(q.stopFlush)
+	}
+	q.flush()
+}
+
+// flush 基于 Task 快照写盘，避免 json.Marshal 与 SetVideo/SetPreview 并发 map/slice 竞态。
+func (q *TaskQueue) flush() {
+	if q.persistPath == "" {
+		return
+	}
+	q.flushMu.Lock()
+	defer q.flushMu.Unlock()
+	snap := q.snapshotForPersist()
+	b, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return
+	}
+	if dir := filepath.Dir(q.persistPath); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0755)
+	}
+	tmp := q.persistPath + ".tmp"
+	if os.WriteFile(tmp, b, 0644) != nil {
+		return
+	}
+	_ = os.Rename(tmp, q.persistPath)
+}
+
+// snapshotForPersist 写全部任务的快照：终态按 FIFO 在前（最多 maxTerminalTasks），
+// 非终态（running/queued）也落盘，重启时统一转成 failed/interrupted，避免卡死。
+func (q *TaskQueue) snapshotForPersist() []map[string]interface{} {
+	q.terminalMu.Lock()
+	ids := append([]string(nil), q.terminal...)
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		seen[id] = true
+	}
+	q.terminalMu.Unlock()
+	out := make([]map[string]interface{}, 0, len(ids))
+	for _, id := range ids {
+		if v, ok := q.tasks.Load(id); ok {
+			out = append(out, v.(*Task).ToMap())
+		}
+	}
+	// 正在排队/执行的任务也写入，重启后 load 会把它们标成失败终态。
+	q.tasks.Range(func(k, v interface{}) bool {
+		id := k.(string)
+		if seen[id] {
+			return true
+		}
+		out = append(out, v.(*Task).ToMap())
+		return true
+	})
+	return out
+}
+
 type TaskFunc func(t *Task, cb func(name string, pct float64, detail string)) error
+
+// ResumeFunc 重启后用保存的 payload 重建任务执行体。
+type ResumeFunc func(t *Task, payload map[string]interface{}, cb func(name string, pct float64, detail string)) error
 
 func (q *TaskQueue) worker() {
 	for t := range q.jobs {
@@ -200,7 +456,15 @@ func (q *TaskQueue) worker() {
 			}
 			cb := func(n string, pct float64, d string) { t.set("running", int(pct), n+" "+d) }
 			func() {
-				defer func() { _ = recover() }() // 任务体的异常不应带崩整个进程
+				// 任务体 panic 不能带崩进程，也不能让任务永远停在 running：转 failed。
+				defer func() {
+					if r := recover(); r != nil {
+						if t.Cancelled() || t.status() == "cancelled" {
+							return
+						}
+						t.set("failed", -1, fmt.Sprintf("任务异常：%v", r))
+					}
+				}()
 				err := t.fn(t, cb)
 				// 取消信号可能在任务体执行期间到达：终态不得覆盖 cancelled。
 				if t.Cancelled() || t.status() == "cancelled" {
@@ -220,6 +484,10 @@ func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
 	id := fmt.Sprintf("T%d-%d", time.Now().UnixMilli(), q.seq.Add(1))
 	t := &Task{ID: id, Name: name, Account: account, Action: action, Status: "queued", Created: time.Now().UnixMilli(), done: make(chan struct{}), fn: fn, q: q}
 	q.tasks.Store(id, t)
+	select {
+	case q.dirtySignal <- struct{}{}:
+	default:
+	}
 	select {
 	case q.jobs <- t:
 	default:
@@ -244,6 +512,10 @@ func (q *TaskQueue) evict(id string) {
 		q.terminal = q.terminal[1:]
 		delete(q.terminalSet, old)
 		q.tasks.Delete(old)
+	}
+	select {
+	case q.dirtySignal <- struct{}{}:
+	default:
 	}
 }
 

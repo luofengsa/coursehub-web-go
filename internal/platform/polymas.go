@@ -223,15 +223,27 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 		if start < 0 {
 			start = 0
 		}
-		for t := start; t < total; t += 30 {
+		// AI 智课倍速应用设置（zhs_ai_speed），不写死。
+		// 每个窗口推进 30 虚拟秒，真实等待 = 30/倍速 秒；倍速越高越快。
+		// polymas 不受视频令牌互斥限制，可用高于知到视频的倍速（协议实测 4-10x 无风控）。
+		step := 30
+		aiSpeed := s.aiSpeed
+		if aiSpeed <= 0 {
+			aiSpeed = 10
+		}
+		gap := time.Duration(float64(step) / aiSpeed * float64(time.Second))
+		if gap < 50*time.Millisecond {
+			gap = 50 * time.Millisecond // 防止过高倍速导致请求过密
+		}
+		for t := start; t < total; t += step {
 			wEnd := total
-			if t+30 < total {
-				wEnd = t + 30
+			if t+step < total {
+				wEnd = t + step
 			}
 			if _, err := s.polymasReport(cid, rid, t, wEnd); err != nil {
 				s.debug("warn", rid+" 上报："+err.Error())
 			}
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(gap)
 		}
 		done++
 		cb(row.Name, float64(i+1)*100/float64(maxInt(1, len(pending))),
