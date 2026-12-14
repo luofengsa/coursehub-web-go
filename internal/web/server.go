@@ -35,6 +35,11 @@ type Server struct {
 	mu           sync.RWMutex
 	nextID       atomic.Uint64
 
+	// 智慧树同账号刷课互斥令牌：runTask 层强制串行，覆盖新提交/重启续跑/计划任务所有入口。
+	// 协议实测同账号并发(-j2)会持续 -10 并在 4 分钟内触发 -12 验证码。
+	zhsBrushLocksMu sync.Mutex
+	zhsBrushLocks   map[string]*sync.Mutex
+
 	// verify 并发闸 + 短缓存：避免重复点击/外部触发造成对外请求风暴与平台风控。
 	verifyMu   sync.Mutex
 	verifyAt   time.Time
@@ -69,6 +74,7 @@ func NewServer(root string) *Server {
 		config: core.GlobalConfig(root), manual: core.NewManualBank(root), aiBank: core.NewAiBank(root),
 		mistakeStore: core.NewMistakeStore(root),
 		logs:         []map[string]interface{}{}, webDataDir: dataDir,
+		zhsBrushLocks: map[string]*sync.Mutex{},
 	}
 	s.proxyPool = module.NewProxyPool(filepath.Join(dataDir, "proxies.json"))
 	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
@@ -731,6 +737,17 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		if s.BrushFn == nil {
 			return fmt.Errorf("刷课未实现")
 		}
+		// 智慧树刷课在执行层强制同账号串行：重启续跑/计划任务都走这里，
+		// 不再绕过 submit 层的并发检查。非智慧树平台不限制。
+		if plat == "zhs" {
+			slug := s.resolveAccount(acc)
+			lk := s.zhsBrushLock(slug)
+			lk.Lock()
+			defer lk.Unlock()
+			if cancelled() {
+				return nil // 等待锁期间被取消
+			}
+		}
 		keys := []string{}
 		for _, k := range core.JArr(d["keys"]) {
 			keys = append(keys, str(k))
@@ -826,6 +843,23 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		return s.DoHomeworkFn(acc, keys, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
 	}
 	return fmt.Errorf("未知动作：%s", action)
+}
+
+// zhsBrushLock 返回某账号的智慧树刷课互斥锁（进程内令牌）。
+// 在 runTask 执行层强制串行，覆盖新提交、重启续跑、计划任务全部入口，
+// 避免重启续跑绕过 submit 层的 zhsBrushBusy 检查导致同账号并发触发风控。
+func (s *Server) zhsBrushLock(slug string) *sync.Mutex {
+	s.zhsBrushLocksMu.Lock()
+	defer s.zhsBrushLocksMu.Unlock()
+	if s.zhsBrushLocks == nil {
+		s.zhsBrushLocks = map[string]*sync.Mutex{}
+	}
+	lk := s.zhsBrushLocks[slug]
+	if lk == nil {
+		lk = &sync.Mutex{}
+		s.zhsBrushLocks[slug] = lk
+	}
+	return lk
 }
 
 // zhsBrushBusy 判断指定账号是否已有运行/排队的智慧树刷课任务。
