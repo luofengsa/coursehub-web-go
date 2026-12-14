@@ -1,8 +1,10 @@
 package platform
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -43,18 +45,33 @@ func (s *Zhs) examSso() error {
 	return fmt.Errorf("智慧树登录态已过期，作业无法访问——请到「平台登录」页对该账号重新扫码登录后再做作业")
 }
 
-// VerifyLogin 登录态探测：CASTGC 换票判断 → VALID/EXPIRED/NONE。
+// VerifyLogin 登录态探测 → VALID/EXPIRED/NONE。
+// 先探课程域（视频/知到，jt-cas cookie）：能读到课程即 VALID——这与课程界面判定一致；
+// 课程域失败再回退作业域 CASTGC 换票。两者任一有效即算登录态有效，避免
+// "课程界面能读课、登录态界面却显示失效"的矛盾。
 func (s *Zhs) VerifyLogin() string {
 	s.reloadCookies()
 	if len(s.http.Cookies()) == 0 {
 		return "NONE"
 	}
+	// 1) 课程域探测：复用课程列表接口（pageSize=1，轻量）。code==200 即有效。
+	courseOK := false
+	if body, err := s.encryptedForm(`{"status":0,"pageNo":1,"pageSize":1}`, s.homeCipher); err == nil {
+		if r, err := s.http.PostForm(zhsBASE+"/gateway/t/v1/student/course/share/queryShareCourseInfo", body, zhsHeaders); err == nil {
+			courseOK = core.JNum(core.JObj(core.Parse(r.Body)), "code", -1) == 200
+		}
+	}
+	if courseOK {
+		s.debug("dim", fmt.Sprintf("verifyLogin courseOK=true cookies=%d", len(s.http.Cookies())))
+		return "VALID"
+	}
+	// 2) 作业域回退：CASTGC 换票。
 	serviceURL := zhsHOMEWORK + "/studentExam/gateway/t/v1/student/getStudentHomework"
 	examOK := false
 	if r, err := s.http.GetNoRedirect(zhsPASSPORT + "/cas/login?service=" + serviceURL); err == nil {
 		examOK = r.Status == 302 && strings.Contains(s.http.Location(r), "ticket=")
 	}
-	s.debug("dim", fmt.Sprintf("verifyLogin examOk=%v cookies=%d", examOK, len(s.http.Cookies())))
+	s.debug("dim", fmt.Sprintf("verifyLogin courseOK=false examOk=%v cookies=%d", examOK, len(s.http.Cookies())))
 	if examOK {
 		return "VALID"
 	}
@@ -169,7 +186,17 @@ func (s *Zhs) examPost(path, payload string) (map[string]interface{}, error) {
 			if status == "200" {
 				return core.JObj(o["rt"]), nil
 			}
-			err = fmt.Errorf("作业接口 status=%s %s", status, core.JStr(o, "message"))
+			// 服务端用 msg（不是 message）返回业务原因；status 非 200 时务必展示真实 msg，
+			// 否则像"弹出滑块验证"会被误显示成 status=-1 传入参数异常。
+			msg := core.JStr(o, "msg")
+			if msg == "" {
+				msg = core.JStr(o, "message")
+			}
+			if strings.Contains(msg, "滑块") || strings.Contains(msg, "验证") {
+				err = fmt.Errorf("触发智慧树滑块验证（%s）——请在智慧树网页端登录并完成滑块验证后再做作业", msg)
+			} else {
+				err = fmt.Errorf("作业接口 status=%s %s", status, msg)
+			}
 		}
 		last = err
 		if attempt == 0 {
@@ -211,6 +238,8 @@ func bankQuery(title string, qtype int, token, stateDir, root string) string {
 		bank = &questionBank{stateDir: stateDir, root: root, cache: map[string]string{}}
 		bank.load()
 		bankStore.banks[cacheKey] = bank
+	} else {
+		bank.refresh() // 题库文件被前端编辑/导入后，失效旧内存缓存
 	}
 	if v, ok := bank.cache[key]; ok {
 		bankStore.Unlock()
@@ -275,6 +304,27 @@ type questionBank struct {
 	cache    map[string]string
 	stateDir string
 	root     string
+	stamp    string // 所有题库文件的修改时间签名，用于检测外部编辑后失效内存缓存
+}
+
+// stale 检测题库文件是否被外部（前端编辑/导入）修改，变了就重新加载。
+func (b *questionBank) stale() bool {
+	var sb strings.Builder
+	for _, path := range b.paths() {
+		if st, err := os.Stat(path); err == nil {
+			fmt.Fprintf(&sb, "%s:%d:%d;", path, st.ModTime().UnixNano(), st.Size())
+		} else {
+			sb.WriteString(path + ":missing;")
+		}
+	}
+	return sb.String() != b.stamp
+}
+
+// refresh 若文件变化则重新加载。
+func (b *questionBank) refresh() {
+	if b.stale() {
+		b.load()
+	}
 }
 
 var bankTypes = map[int]string{1: "single", 2: "multiple", 3: "completion", 14: "judgement"}
@@ -316,7 +366,13 @@ func (b *questionBank) paths() []string {
 
 func (b *questionBank) load() {
 	b.cache = map[string]string{}
+	var sb strings.Builder
 	for _, path := range b.paths() {
+		if st, err := os.Stat(path); err == nil {
+			fmt.Fprintf(&sb, "%s:%d:%d;", path, st.ModTime().UnixNano(), st.Size())
+		} else {
+			sb.WriteString(path + ":missing;")
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -327,6 +383,7 @@ func (b *questionBank) load() {
 			}
 		}
 	}
+	b.stamp = sb.String()
 }
 
 func (b *questionBank) save(cache map[string]string) {
@@ -335,6 +392,9 @@ func (b *questionBank) save(cache map[string]string) {
 		_ = os.MkdirAll(filepath.Dir(path), 0755)
 		_ = os.WriteFile(path, []byte(body), 0644)
 	}
+	// 不在此处调用 b.load()：save 在 bankStore 锁外执行，load 会无锁覆盖 b.cache，
+	// 与并发查询的写入产生 map 竞态、丢失其他 goroutine 刚缓存的答案。
+	// stamp 由 refresh() 在下次查询时按文件 mtime 自动刷新，无需在此回灌。
 }
 
 func queryBankAPI(title string, qtype int, token string) string {
@@ -369,11 +429,167 @@ func queryBankAPI(title string, qtype int, token string) string {
 }
 
 var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
+var fullTagRe = regexp.MustCompile(`[＜<]\s*/?\s*[a-zA-Z][^＞>]*[＞>]`)
 var splitRe = regexp.MustCompile(`[#\n\r;；,，、|]+`)
 var normRe = regexp.MustCompile(`[\s。.，,；;：:]+`)
 
+// cleanQuestionText 彻底清理题目/选项文本中的 HTML 标签残留。
+// 处理三类：真实标签 <p>、全角标签 ＜p＞、HTML 实体 &lt;p&gt;（unescape 后再去标签）；
+// 反复处理以覆盖嵌套编码（&amp;lt;），最后归一空白与 NBSP。
+func cleanQuestionText(s string) string {
+	if s == "" {
+		return ""
+	}
+	for i := 0; i < 4; i++ {
+		prev := s
+		s = html.UnescapeString(s)               // &lt;/p&gt; → </p>
+		s = htmlTagRe.ReplaceAllString(s, "")    // 去半角标签
+		s = fullTagRe.ReplaceAllString(s, "")    // 去全角标签 ＜/p＞
+		s = strings.ReplaceAll(s, "\u00a0", " ") // NBSP → 普通空格
+		if s == prev {
+			break
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
 func bankNorm(s string) string {
-	return strings.ToLower(normRe.ReplaceAllString(htmlTagRe.ReplaceAllString(s, ""), ""))
+	return strings.ToLower(normRe.ReplaceAllString(cleanQuestionText(s), ""))
+}
+
+// RedoHomework 重置已提交作业状态（saveCourseTran），允许重新答题。
+// 协议：POST /studentExam/gateway/t/v1/student/saveCourseTran {recruitId,examId,description,courseId}
+func (s *Zhs) RedoHomework(hw core.HomeworkItem) error {
+	payload := fmt.Sprintf(`{"recruitId":"%s","examId":"%s","description":"","courseId":%s}`,
+		hw.Extra["recruitId"], hw.Extra["examId"], numOrZero(hw.Extra["courseId"]))
+	if _, err := s.examPost("/studentExam/gateway/t/v1/student/saveCourseTran", payload); err != nil {
+		return err
+	}
+	s.emit("homework", "info", hw.Name+" 已重置，可重新作答")
+	return nil
+}
+
+// checkMistakes 提交后回读每题对错，把做错的题写入错题本。
+// 协议：lookHomework 拿数字题ID → getStuAnswerInfo 拿每题 isCurrent(1对/0错/空未答)。
+func (s *Zhs) checkMistakes(hw core.HomeworkItem, questions []map[string]interface{}) {
+	if s.mistakes == nil || len(questions) == 0 {
+		return
+	}
+	rid, examID, sid := hw.Extra["recruitId"], hw.Extra["examId"], hw.Extra["stuExamId"]
+	cid := numOrZero(hw.Extra["courseId"])
+	// lookHomework 拿题目数字ID
+	lookPayload := fmt.Sprintf(`{"recruitId":"%s","studentExamId":"%s","examId":"%s","schoolId":"625","courseId":%s}`,
+		rid, sid, examID, cid)
+	lookRt, err := s.examPost("/studentExam/gateway/t/v1/student/lookHomework", lookPayload)
+	if err != nil {
+		s.debug("warn", hw.Name+" 错题回读(lookHomework)失败："+err.Error())
+		return
+	}
+	// 从 lookHomework 提取 questionDtos 的数字 id 和题干
+	type qInfo struct {
+		id, title string
+		qtype     int
+		opts      []string
+		optIDs    []string
+	}
+	qinfos := []qInfo{}
+	for _, part := range core.JArr(core.JObj(lookRt["examBase"])["workExamParts"]) {
+		for _, q := range core.JArr(core.JObj(part)["questionDtos"]) {
+			qm := core.JObj(q)
+			qid := core.JStr(qm, "id")
+			if qid == "" {
+				qid = core.JStr(qm, "questionId")
+			}
+			opts, optIDs := []string{}, []string{}
+			for _, o := range core.JArr(qm["questionOptions"]) {
+				oo := core.JObj(o)
+				opts = append(opts, cleanQuestionText(core.JStr(oo, "content")))
+				optIDs = append(optIDs, core.JStr(oo, "id"))
+			}
+			qinfos = append(qinfos, qInfo{qid, cleanQuestionText(core.JStr(qm, "name")), core.JNum(core.JObj(qm["questionType"]), "id", 0), opts, optIDs})
+		}
+	}
+	ids := make([]string, 0, len(qinfos))
+	for _, q := range qinfos {
+		if q.id != "" {
+			ids = append(ids, q.id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// getStuAnswerInfo 拿每题对错
+	ansPayload := fmt.Sprintf(`{"recruitId":"%s","stuExamId":"%s","examId":"%s","schoolId":"625","courseId":%s,"questionIds":"%s"}`,
+		rid, sid, examID, cid, strings.Join(ids, ","))
+	ansRt, err := s.examPost("/studentExam/gateway/t/v1/answer/getStuAnswerInfo", ansPayload)
+	if err != nil {
+		s.debug("warn", hw.Name+" 错题回读(getStuAnswerInfo)失败："+err.Error())
+		return
+	}
+	wrong, correct := 0, 0
+	for _, q := range qinfos {
+		info := core.JObj(ansRt[q.id])
+		isCur := core.JStr(info, "isCurrent")
+		submitted := core.JStr(info, "answer") // 实际提交的选项ID（服务端回读）
+		bankKey := aiBankKey(q.title, q.opts)
+		if isCur == "0" { // 答错：记错题本，并删除 AI 题库里可能存在的错误推测答案
+			s.mistakes.MarkWrong(core.HomeworkMistake{
+				Key: hw.Key, QuestionID: q.id, Title: q.title, MyAnswer: submitted,
+				Options: q.opts, QType: q.qtype,
+			})
+			if s.ai != nil && s.ai.Bank() != nil {
+				s.ai.Bank().Delete(bankKey)
+			}
+			wrong++
+		} else if isCur == "1" && submitted != "" && s.ai != nil && s.ai.Bank() != nil {
+			// 答对：用服务端确认的最终答案覆盖 AI 题库（只存最终提交的答案，不存推测值）。
+			// 存可读选项文本（不是数字ID），下次命中后统一走 BankToAnswer 映射。
+			s.ai.Bank().Put(bankKey, answerIDsToText(submitted, q.optIDs, q.opts))
+			correct++
+		}
+	}
+	if wrong > 0 {
+		s.emit("homework", "warn", fmt.Sprintf("%s 错题标记：%d 题做错，已记入错题本并从题库移除错误答案", hw.Name, wrong))
+	}
+	if correct > 0 {
+		s.emit("homework", "info", fmt.Sprintf("%s 已用服务端确认答案校正题库 %d 题", hw.Name, correct))
+	}
+}
+
+// answerIDsToText 把归一后的选项ID答案映射回可读的选项文本（逗号分隔）。
+// 用于 AI 题库存可读答案，避免显示成一串数字ID（看起来像乱码）。
+func answerIDsToText(ans string, optIDs, optTexts []string) string {
+	if strings.TrimSpace(ans) == "" || len(optIDs) == 0 {
+		return ans
+	}
+	texts := []string{}
+	for _, part := range splitRe.Split(ans, -1) {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		for i, id := range optIDs {
+			if strings.EqualFold(p, id) && i < len(optTexts) {
+				t := strings.TrimSpace(optTexts[i])
+				if t != "" {
+					texts = append(texts, t)
+				}
+				break
+			}
+		}
+	}
+	if len(texts) == 0 {
+		return ans // 映射不到就保留原值
+	}
+	return strings.Join(texts, ",")
+}
+
+// homeworkAnswerJSON 把答案序列化为合法 JSON 字符串字面量。
+// 多选答案是逗号分隔的选项ID列表（如 "482686805,482686813"），必须整体加引号；
+// 旧代码只给填空加引号，多选直接拼出 "answer":482686805,482686813 导致服务端 parse number key error。
+func homeworkAnswerJSON(ans string) string {
+	b, _ := json.Marshal(ans)
+	return string(b)
 }
 
 // BankToAnswer 把题库原始答案映射到选项 ID：填空返回原文，其余返回逗号分隔 ID。
@@ -487,6 +703,44 @@ func (s *Zhs) DoHomework(keys []string, cb func(string, float64, string), stop .
 	return errors.Join(failures...)
 }
 
+// DoHomeworkItems 直接用传入的完整作业项提交（含 examId/stuExamId 等 extra）。
+// 与 DoHomework 的区别：不调用 ScanHomework 重查，避免多余请求刷新 studentexam 会话导致 doHomework 参数异常。
+func (s *Zhs) DoHomeworkItems(items []core.HomeworkItem, cb func(string, float64, string), stop ...func() bool) error {
+	cancelled := stopOrDefault(stop)
+	failures := []error{}
+	if len(items) == 0 {
+		return nil
+	}
+	if s.stealth != nil {
+		s.stealth.PauseIfNight(s.stealthLog)
+	}
+	if err := s.examSso(); err != nil {
+		for _, hw := range items {
+			cb(hw.Key, 100, "作业域认证失败："+err.Error())
+			failures = append(failures, fmt.Errorf("%s 作业域认证：%w", hw.Key, err))
+		}
+		return errors.Join(failures...)
+	}
+	total := len(items)
+	for i, hw := range items {
+		if cancelled() {
+			break
+		}
+		if !strings.HasPrefix(hw.Key, "zhs:") {
+			continue
+		}
+		// 防风控：每份作业之间自适应小延迟 + 每 N 份休息一次。
+		if i > 0 && s.stealth != nil {
+			s.stealth.AdaptiveSleep()
+			s.stealth.RestAfterUnit(s.stealthLog)
+		}
+		if err := s.doOneHomework(hw, cb, i+1, total, cancelled); err != nil {
+			failures = append(failures, fmt.Errorf("%s：%w", hw.Name, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // doOneHomework 做一份作业。
 func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, string), idx, total int, stop ...func() bool) error {
 	cancelled := stopOrDefault(stop)
@@ -512,8 +766,10 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 	}
 	if len(questions) == 0 {
 		cb(hw.Name, 100, "试卷没有题目")
+		s.emit("homework", "warn", hw.Name+" 无题目，跳过")
 		return errors.New("试卷没有题目")
 	}
+	s.emit("homework", "info", fmt.Sprintf("开始做智慧树作业：%s（共 %d 题）", hw.Name, len(questions)))
 	type answer struct {
 		eid, ans string
 		qtype    int
@@ -524,6 +780,7 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		qtype            int
 		optIDs, optTexts []string
 		raw              string
+		src              string // 答案来源：题库/手动题库/AI/空
 	}
 	parsed := make([]hwQuestion, 0, len(questions))
 	for _, q := range questions {
@@ -532,25 +789,41 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		}
 		eid := core.JStr(q, "eid")
 		qtype := core.JNum(core.JObj(q["questionType"]), "id", core.JNum(q, "questionType", 1))
-		title := htmlTagRe.ReplaceAllString(core.JStr(q, "name"), "")
+		title := cleanQuestionText(core.JStr(q, "name"))
 		optIDs, optTexts := []string{}, []string{}
 		for _, o := range core.JArr(q["questionOptions"]) {
 			opt := core.JObj(o)
 			optIDs = append(optIDs, core.JStr(opt, "id"))
-			optTexts = append(optTexts, core.JStr(opt, "content"))
+			optTexts = append(optTexts, cleanQuestionText(core.JStr(opt, "content")))
 		}
 		raw := bankQuery(title, qtype, s.token, s.stateDir, s.root)
+		src := ""
+		if strings.TrimSpace(raw) != "" {
+			src = "题库"
+		}
 		// 题库未命中先查手动题库，再走 AI（优先级：题库→手动→AI题库→AI实时）。
 		if strings.TrimSpace(raw) == "" && s.manual != nil {
 			raw = s.manual.Get(title)
+			if strings.TrimSpace(raw) != "" {
+				src = "手动题库"
+			}
 		}
-		parsed = append(parsed, hwQuestion{eid, title, qtype, optIDs, optTexts, raw})
+		parsed = append(parsed, hwQuestion{eid, title, qtype, optIDs, optTexts, raw, src})
 	}
 	// AI 兜底：题库未命中的题批量提问，回填 raw 后统一走 BankToAnswer。
 	if s.ai != nil && s.ai.Available() {
+		// 注入该作业的历史错题作为反馈，避免 AI 再次选同样的错误答案。
+		if s.mistakes != nil {
+			if fb := s.mistakes.FeedbackFor(hw.Key); fb != "" {
+				s.ai.SetFeedback(fb)
+				s.emit("homework", "info", hw.Name+" 使用历史错题反馈辅助 AI 作答")
+			}
+		}
 		miss, midx := []AiQuestion{}, []int{}
 		for i, p := range parsed {
-			if strings.TrimSpace(p.raw) != "" {
+			// 题库/手动命中但 BankToAnswer 映射不出选项ID的题也要走 AI：
+			// 题库答案可能是选项文本/字母，格式不匹配时 raw 非空却仍无答案。
+			if strings.TrimSpace(p.raw) != "" && BankToAnswer(p.raw, p.qtype, p.optIDs, p.optTexts) != "" {
 				continue
 			}
 			// 题型映射：3=填空，2=多选，其余单选；判断题按选项内容由 AI 判断。
@@ -565,18 +838,25 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		}
 		if len(miss) > 0 {
 			cb(hw.Name, float64(idx)*100/float64(total), fmt.Sprintf("题库未命中 %d 题，AI 查询中…", len(miss)))
+			s.emit("homework", "info", fmt.Sprintf("%s：题库/手动未命中 %d 题，AI 搜题中…", hw.Name, len(miss)))
 			got := s.ai.Answer(miss)
+			s.ai.SetFeedback("") // 清空反馈，避免污染其它作业
 			for j, a := range got {
 				if j < len(midx) && strings.TrimSpace(a) != "" {
 					parsed[midx[j]].raw = a
+					parsed[midx[j]].src = "AI"
 				}
 			}
 		}
 	}
 	answers := []answer{}
 	missing := 0
-	for _, p := range parsed {
+	for qi, p := range parsed {
 		ans := BankToAnswer(p.raw, p.qtype, p.optIDs, p.optTexts)
+		// AI 答出的题，把「题目 → 可读选项文本答案」写入 AI 题库，下次直接命中。
+		if p.src == "AI" && ans != "" && s.ai != nil && s.ai.Bank() != nil {
+			s.ai.Bank().Put(aiBankKey(p.title, p.optTexts), answerIDsToText(ans, p.optIDs, p.optTexts))
+		}
 		if ans == "" {
 			missing++
 			short := p.title
@@ -585,10 +865,39 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 			}
 			cb(hw.Name, float64(idx)*100/float64(total), "题目无答案："+short)
 		}
+		src := p.src
+		if src == "" {
+			src = "无答案"
+		}
+		tt := p.title
+		if len(tt) > 40 {
+			tt = tt[:40]
+		}
+		lv := "info"
+		if ans == "" {
+			lv = "warn"
+		}
+		s.emit("homework", lv, fmt.Sprintf("%s 第%d/%d题 来源=%s 答案=%s（%s）", hw.Name, qi+1, len(parsed), src, ans, tt))
+		// 逐题进度：查完一题立即更新 workPreview（前端实时显示第几题/来源/答案）。
+		if s.preview != nil {
+			pq := make([]map[string]interface{}, len(parsed))
+			for j, pp := range parsed {
+				st := "待答"
+				if j <= qi {
+					st = "已答"
+					if pp.raw == "" {
+						st = "无答案"
+					}
+				}
+				pq[j] = core.M("idx", j+1, "title", pp.title, "answer", BankToAnswer(pp.raw, pp.qtype, pp.optIDs, pp.optTexts), "src", pp.src, "status", st)
+			}
+			s.preview(core.M("title", hw.Name, "total", len(parsed), "done", qi+1, "phase", "查答案中", "questions", pq))
+		}
 		answers = append(answers, answer{p.eid, ans, p.qtype})
 	}
 	if missing > 0 { // require_all 默认 true
 		s.debug("warn", fmt.Sprintf("%s：%d/%d 题无答案，整份跳过", hw.Name, missing, len(questions)))
+		s.emit("homework", "warn", fmt.Sprintf("%s：%d/%d 题无答案，整份跳过", hw.Name, missing, len(questions)))
 		cb(hw.Name, 100, fmt.Sprintf("跳过：%d 题无答案", missing))
 		return fmt.Errorf("%d 题无答案", missing)
 	}
@@ -600,15 +909,13 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		if a.ans == "" {
 			continue
 		}
-		ansVal := a.ans
-		if a.qtype == 3 {
-			ansVal = `"` + ansVal + `"`
-		}
+		ansVal := homeworkAnswerJSON(a.ans)
 		answerItem := fmt.Sprintf(`{"examId":"%s","recruitId":"%s","stuExamId":"%s","eid":"%s","schoolId":"625","deviceId":"","examType":"","fromType":3,"answer":%s,"dataIds":"","questionType":%d}`,
 			examID, recruitID, sid, a.eid, ansVal, a.qtype)
 		savePayload := fmt.Sprintf(`{"stuExamAnswer":[%s], "recruitId": "%s"}`, answerItem, recruitID)
 		if _, err := s.examPost("/studentExam/gateway/t/v1/answer/saveStudentAnswer", savePayload); err != nil {
 			cb(hw.Name, 100, "失败："+err.Error())
+			s.emit("homework", "err", hw.Name+" 保存第 "+fmt.Sprint(saved+1)+" 题答案失败："+err.Error())
 			return err
 		}
 		saved++
@@ -619,9 +926,13 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 	subRt, err := s.examPost("/studentExam/gateway/t/v1/answer/submit", submitPayload)
 	if err != nil {
 		cb(hw.Name, 100, "失败："+err.Error())
+		s.emit("homework", "err", hw.Name+" 提交失败："+err.Error())
 		return err
 	}
 	score := core.JStr(subRt, "score")
+	s.emit("homework", "ok", fmt.Sprintf("%s 已提交 %d/%d 题，得分 %s", hw.Name, saved, len(questions), score))
+	// 回读每题对错并标记错题（失败不影响提交成功）。
+	s.checkMistakes(hw, questions)
 	cb(hw.Name, 100, fmt.Sprintf("已提交 %d/%d 题，得分 %s", saved, len(questions), score))
 	s.debug("ok", fmt.Sprintf("%s 提交成功，得分 %s", hw.Name, score))
 	return nil

@@ -71,9 +71,12 @@ var ConfigFields = [][]string{
 	{"ai_answer", "min_interval", "请求最小间隔(秒)", "int", "bank"},
 	{"ai_answer", "image_mode", "题目图片模式", "str", "bank"},
 	{"ai_answer", "query_delay", "单题补问延迟(秒)", "int", "bank"},
+	{"ai_answer", "verify_rounds", "AI交叉验证轮数", "int", "bank"},
 	// 输出
 	{"output", "verbose", "详细日志", "bool", "global"},
 	{"output", "color", "彩色输出", "bool", "global"},
+	{"server", "lan_mode", "内网开放(重启生效)", "bool", "global"},
+	{"server", "port", "服务端口(重启生效)", "int", "global"},
 	// Go 独有：验证码自动通关
 	{"captcha", "enabled", "验证码自动通关", "bool", "bank"},
 	{"captcha", "ocr_url", "OCR服务地址", "str", "bank"},
@@ -92,8 +95,9 @@ var defaults = map[string]string{
 	"question_bank.enabled": "true", "question_bank.token": "", "question_bank.url": "https://tk.enncy.cn/query",
 	"ai_answer.enabled": "false", "ai_answer.endpoint": "", "ai_answer.key": "", "ai_answer.model": "",
 	"ai_answer.backup_providers": "", "ai_answer.batch": "5", "ai_answer.min_interval": "3",
-	"ai_answer.image_mode": "", "ai_answer.query_delay": "0",
+	"ai_answer.image_mode": "", "ai_answer.query_delay": "0", "ai_answer.verify_rounds": "2",
 	"output.verbose": "false", "output.color": "true",
+	"server.lan_mode": "false", "server.port": "8090",
 	"captcha.enabled": "false", "captcha.ocr_url": "http://127.0.0.1:8899",
 }
 
@@ -206,10 +210,22 @@ func applySet(lines []string, section, key, val string) []string {
 		out = append(out, line)
 	}
 	if !found {
-		if len(out) > 0 && out[len(out)-1] != "" {
-			out = append(out, "")
+		// section 可能已存在（末尾段、key 缺失）：此时只补 key，不重复追加 section 头，
+		// 否则每次保存都会多一个同名 section，旧值成死配置且文件无限膨胀。
+		hasSection := false
+		for _, l := range out {
+			if strings.TrimSpace(l) == "["+section+"]" {
+				hasSection = true
+				break
+			}
 		}
-		out = append(out, "["+section+"]", key+" = "+val)
+		if !hasSection {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			out = append(out, "["+section+"]")
+		}
+		out = append(out, key+" = "+val)
 	}
 	return out
 }

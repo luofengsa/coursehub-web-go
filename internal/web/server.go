@@ -24,15 +24,16 @@ const maxBody = 1 << 20
 
 // Server Web 服务。
 type Server struct {
-	root     string
-	profiles *core.Profiles
-	queue    *core.TaskQueue
-	config   *core.Config
-	manual   *core.ManualBank
-	aiBank   *core.AiBank // AI 答题缓存（AI 答过的题落盘）
-	logs     []map[string]interface{}
-	mu       sync.RWMutex
-	nextID   atomic.Uint64
+	root         string
+	profiles     *core.Profiles
+	queue        *core.TaskQueue
+	config       *core.Config
+	manual       *core.ManualBank
+	aiBank       *core.AiBank       // AI 答题缓存（AI 答过的题落盘）
+	mistakeStore *core.MistakeStore // 错题本
+	logs         []map[string]interface{}
+	mu           sync.RWMutex
+	nextID       atomic.Uint64
 
 	// verify 并发闸 + 短缓存：避免重复点击/外部触发造成对外请求风暴与平台风控。
 	verifyMu   sync.Mutex
@@ -51,7 +52,8 @@ type Server struct {
 	CoursesFn    func(platform, account string, deep bool) ([]core.CourseRow, error)
 	HomeworkFn   func(platform, account string) []core.HomeworkItem
 	BrushFn      func(platform, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error
-	DoHomeworkFn func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), stop func() bool) error
+	DoHomeworkFn func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error
+	RedoFn       func(account string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error // 重做作业（先重置再答）
 	VerifyFn     func() []map[string]interface{}
 	LoginStartFn func(platform, slug string) (id, qr string, err error)
 	LoginPollFn  func(platform, id string) map[string]interface{}
@@ -65,7 +67,8 @@ func NewServer(root string) *Server {
 		root: root, profiles: core.NewProfiles(root),
 		queue:  core.NewTaskQueueWithPersist(4, filepath.Join(dataDir, "tasks.json")),
 		config: core.GlobalConfig(root), manual: core.NewManualBank(root), aiBank: core.NewAiBank(root),
-		logs: []map[string]interface{}{}, webDataDir: dataDir,
+		mistakeStore: core.NewMistakeStore(root),
+		logs:         []map[string]interface{}{}, webDataDir: dataDir,
 	}
 	s.proxyPool = module.NewProxyPool(filepath.Join(dataDir, "proxies.json"))
 	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
@@ -85,12 +88,23 @@ func (s *Server) log(level, msg string) {
 	fmt.Printf("[%s] %s\n", level, msg)
 }
 
+// ConfigStr / ConfigBool 暴露配置读取给 main（决定监听地址等启动参数）。
+func (s *Server) ConfigStr(section, key, def string) string {
+	if v := s.config.Get(section, key); v != "" {
+		return v
+	}
+	return def
+}
+func (s *Server) ConfigBool(section, key string, def bool) bool {
+	return s.config.GetBool(section, key, def)
+}
+
 // Handler 返回主 mux（API + 前端），外层包 CSRF 防护中间件。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", s.api)
 	ServeFrontend(mux)
-	return csrfGuard(mux)
+	return csrfGuard(mux, s.config.GetBool("server", "lan_mode", false))
 }
 
 // loopbackHost 只允许本机回环地址访问，防止 DNS rebinding。
@@ -117,17 +131,18 @@ func portOf(hostport string) string {
 
 // csrfGuard 基于 Origin/Sec-Fetch-Site/Content-Type 的 CSRF 防护（无需 token）。
 // 允许不带 Origin 的本地非浏览器客户端；Origin 存在时必须与 Host 完全一致。
-func csrfGuard(next http.Handler) http.Handler {
+// lanMode=true（内网开放）时放宽 Host/Origin 的 loopback 限制，允许局域网设备访问。
+func csrfGuard(next http.Handler, lanMode bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackHost(r.Host) {
+		if !lanMode && !loopbackHost(r.Host) {
 			http.Error(w, "Forbidden host", 403)
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			// 仅接受 http 回环源（不接受 "null" 或其他来源）；端口须与 Host 一致。
+			// 仅接受 http 源；端口须与 Host 一致。非内网模式还要求 loopback 源。
 			u, err := url.Parse(origin)
-			if err != nil || u.Scheme != "http" || !loopbackHost(u.Host) ||
-				portOf(u.Host) != portOf(r.Host) {
+			if err != nil || u.Scheme != "http" ||
+				(!lanMode && !loopbackHost(u.Host)) || portOf(u.Host) != portOf(r.Host) {
 				http.Error(w, "Forbidden origin", 403)
 				return
 			}
@@ -175,11 +190,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				items = append(items, f)
 			}
 			out = core.M("items", items)
+		case "/api/homework/mistakes":
+			out = core.M("ok", true, "mistakes", s.mistakeStore.All())
 		case "/api/manual-answers":
 			out = core.M("ok", true, "answers", s.manual.All(), "file", s.manual.Path)
+		case "/api/ai-answers":
+			out = core.M("ok", true, "answers", s.aiBank.All(), "file", s.aiBank.Path)
 		case "/api/bank-cache":
 			items := core.ScanBankCache(s.root, s.profiles)
 			out = core.M("ok", true, "count", len(items), "items", items)
+		case "/api/bank/export":
+			bank := core.ExportBank(s.root, s.profiles)
+			out = core.M("ok", true, "count", len(bank), "bank", bank)
 		case "/api/status":
 			acc := q.Get("account")
 			st := s.profiles.LoginStatus()
@@ -347,6 +369,43 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		d := core.JObj(parsed)
 		switch path {
+		case "/api/bank/edit":
+			err := core.BankEdit(s.root, core.JStr(d, "source"), core.JStr(d, "oldKey"), core.JStr(d, "newKey"), core.JStr(d, "answer"))
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error())
+				status = http.StatusBadRequest
+			} else {
+				out = core.M("ok", true)
+			}
+		case "/api/ai-bank/edit":
+			s.aiBank.Edit(core.JStr(d, "oldKey"), core.JStr(d, "newKey"), core.JStr(d, "answer"))
+			out = core.M("ok", true)
+		case "/api/ai-bank/delete":
+			s.aiBank.Delete(core.JStr(d, "key"))
+			out = core.M("ok", true)
+		case "/api/bank/delete":
+			err := core.BankDelete(s.root, core.JStr(d, "source"), core.JStr(d, "key"))
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error())
+				status = http.StatusBadRequest
+			} else {
+				out = core.M("ok", true)
+			}
+		case "/api/bank/import":
+			// JSON body: {target:"shared|slug", bank:{"题型|题干":"答案"}}
+			target := core.JStr(d, "target")
+			bankIn := map[string]string{}
+			for k, v := range core.JObj(d["bank"]) {
+				bankIn[k] = str(v)
+			}
+			n, err := core.ImportBank(s.root, target, bankIn)
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error())
+				status = http.StatusBadRequest
+			} else {
+				s.log("info", fmt.Sprintf("导入题库 %d 条到 %s", n, target))
+				out = core.M("ok", true, "count", n, "target", target)
+			}
 		case "/api/config/save":
 			items := core.JArr(d["items"])
 			if len(items) == 0 {
@@ -422,10 +481,20 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("ok", true, "task_id", t.ID)
 		case "/api/tasks/cancel":
 			out = core.M("ok", s.queue.Cancel(core.JStr(d, "id")))
+		case "/api/tasks/clear":
+			n := s.queue.ClearFinished()
+			out = core.M("ok", true, "count", n)
 		case "/api/logs/clear":
-			s.mu.Lock()
-			s.logs = []map[string]interface{}{}
-			s.mu.Unlock()
+			// scope=activity 只清任务动态；scope=logs 或空 只清运行日志。
+			// 两者分开，避免清一个连带丢另一个的数据。
+			scope := core.JStr(d, "scope")
+			if scope == "activity" {
+				s.logStore.ClearAll()
+			} else {
+				s.mu.Lock()
+				s.logs = []map[string]interface{}{}
+				s.mu.Unlock()
+			}
 			out = core.M("ok", true)
 		case "/api/login/password":
 			if s.LoginPwdFn != nil {
@@ -726,10 +795,7 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 			return fmt.Errorf("%d 门课刷课失败：%s", len(failed), strings.Join(failed, "、"))
 		}
 		return nil
-	case "doHomework":
-		if s.DoHomeworkFn == nil {
-			return fmt.Errorf("作业未实现")
-		}
+	case "doHomework", "redoHomework":
 		keys := []string{}
 		for _, k := range core.JArr(d["keys"]) {
 			keys = append(keys, str(k))
@@ -748,7 +814,16 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 			items = append(items, core.HomeworkItem{Platform: core.JStr(m, "platform"), Course: core.JStr(m, "course"),
 				Name: core.JStr(m, "name"), State: core.JStr(m, "state"), Key: k, Extra: extra})
 		}
-		return s.DoHomeworkFn(acc, keys, items, cb, func() bool { return cancelled() })
+		if action == "redoHomework" {
+			if s.RedoFn == nil {
+				return fmt.Errorf("作业重做未实现")
+			}
+			return s.RedoFn(acc, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
+		}
+		if s.DoHomeworkFn == nil {
+			return fmt.Errorf("作业未实现")
+		}
+		return s.DoHomeworkFn(acc, keys, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
 	}
 	return fmt.Errorf("未知动作：%s", action)
 }

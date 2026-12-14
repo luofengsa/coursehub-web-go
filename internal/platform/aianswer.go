@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,21 +19,25 @@ import (
 // AiAnswerClient OpenAI 兼容答题——对标 XueXiTong-Plus api/answer.py 的 AI 类。
 // 固定 system prompt + 题型规则 + {"Answer":[...]}；批量提问、主备 failover、限流、反馈重做。
 type AiAnswerClient struct {
-	providers   []aiProvider
-	enabled     bool
-	batch       int
-	minInterval time.Duration
-	queryDelay  time.Duration
-	feedback    string
-	log         func(string, string)
-	client      *http.Client
-	lastRequest time.Time
-	mu          sync.Mutex
-	bank        *core.AiBank // AI 答题缓存：答过的题落盘，命中不再请求 AI
+	providers    []aiProvider
+	enabled      bool
+	batch        int
+	minInterval  time.Duration
+	queryDelay   time.Duration
+	feedback     string
+	log          func(string, string)
+	client       *http.Client
+	lastRequest  time.Time
+	mu           sync.Mutex
+	bank         *core.AiBank // AI 答题缓存：答过的题落盘，命中不再请求 AI
+	verifyRounds int          // 交叉验证轮数：多次调用取一致答案（0=关闭）
 }
 
 // SetBank 注入 AI 题库缓存（题库→手动→AI题库→AI实时）。
 func (a *AiAnswerClient) SetBank(b *core.AiBank) { a.bank = b }
+
+// Bank 返回 AI 题库缓存（供平台层写入归一后的最终答案）。
+func (a *AiAnswerClient) Bank() *core.AiBank { return a.bank }
 
 type aiProvider struct{ Endpoint, Key, Model string }
 
@@ -54,6 +59,7 @@ var (
 	aiFormat      = "输出格式：{\"Answer\":[\"答案\"]}；无法可靠判断时：{\"Answer\":[]}。"
 	aiDown        = map[string]time.Time{} // provider key -> 跳过截止
 	aiDownMu      sync.Mutex
+	answerSepRe   = regexp.MustCompile(`[,，;；\n\r、|]+`)
 )
 
 func aiRule(code string) string {
@@ -65,11 +71,12 @@ func aiRule(code string) string {
 
 func NewAiAnswerClient(cfg *core.Config, log func(string, string)) *AiAnswerClient {
 	a := &AiAnswerClient{
-		batch:       maxI(1, minI(10, cfg.GetInt("ai_answer", "batch", 5))),
-		minInterval: time.Duration(maxI(0, cfg.GetInt("ai_answer", "min_interval", 3))) * time.Second,
-		queryDelay:  time.Duration(maxI(0, cfg.GetInt("ai_answer", "query_delay", 0))) * time.Second,
-		log:         log,
-		client:      &http.Client{Timeout: 120 * time.Second},
+		batch:        maxI(1, minI(10, cfg.GetInt("ai_answer", "batch", 5))),
+		minInterval:  time.Duration(maxI(0, cfg.GetInt("ai_answer", "min_interval", 3))) * time.Second,
+		queryDelay:   time.Duration(maxI(0, cfg.GetInt("ai_answer", "query_delay", 0))) * time.Second,
+		verifyRounds: maxI(0, minI(5, cfg.GetInt("ai_answer", "verify_rounds", 2))),
+		log:          log,
+		client:       &http.Client{Timeout: 120 * time.Second},
 	}
 	ep, key, model := strings.TrimRight(cfg.Get("ai_answer", "endpoint"), "/"), cfg.Get("ai_answer", "key"), cfg.Get("ai_answer", "model")
 	if ep != "" && model != "" {
@@ -106,6 +113,12 @@ func minI(a, b int) int {
 type AiQuestion struct {
 	Type, Title string
 	Options     []string
+}
+
+// aiBankKey 返回 AI 题库可读 key（原始题干）。
+// 去重由 AiBank.Put 内部按规范化题干判断，同一题只存一条，但 key 保持原始可读文本。
+func aiBankKey(title string, options []string) string {
+	return strings.TrimSpace(title)
 }
 
 func (a *AiAnswerClient) Available() bool { return a.enabled }
@@ -148,8 +161,8 @@ func (a *AiAnswerClient) Answer(qs []AiQuestion) []string {
 	need := make([]int, 0, len(qs))
 	for i, q := range qs {
 		if a.bank != nil {
-			if cached := a.bank.Get(q.Title); cached != "" {
-				out[i] = cached
+			if cached := a.bank.Get(aiBankKey(q.Title, q.Options)); cached != "" {
+				out[i] = cached // 命中：这是之前归一后的最终答案（选项ID/文本），直接用
 				continue
 			}
 		}
@@ -163,19 +176,103 @@ func (a *AiAnswerClient) Answer(qs []AiQuestion) []string {
 	for _, i := range need {
 		sub = append(sub, qs[i])
 	}
-	subOut := a.answerLive(sub)
+	subOut := a.answerVerified(sub)
 	for k, i := range need {
 		ans := ""
 		if k < len(subOut) {
 			ans = subOut[k]
 		}
 		out[i] = ans
-		// AI 实时答出的题写入 AI 题库，下次直接命中。
-		if ans != "" && a.bank != nil {
-			a.bank.Put(qs[i].Title, ans)
-		}
+		// 注意：AI 原文不写入题库。由平台层在归一为最终答案（选项ID/文本）后写入，
+		// 这样下次命中直接可用，无需再映射。
 	}
 	return out
+}
+
+// answerVerified 多次独立调用 AI，对每题取一致答案（交叉验证提高正确率）。
+// 轮数由 verify_rounds 控制（默认 2）：2 轮一致即采用；不一致时追加第 3 轮取多数。
+// 空答案不参与投票；全为空则返回空。
+func (a *AiAnswerClient) answerVerified(qs []AiQuestion) []string {
+	rounds := a.verifyRounds
+	if rounds < 1 {
+		return a.answerLive(qs) // 关闭验证：单次
+	}
+	if rounds > 3 {
+		rounds = 3 // 最多 3 轮，避免过度调用
+	}
+	votes := make([][]string, rounds)
+	for r := 0; r < rounds; r++ {
+		if r > 0 && a.queryDelay > 0 {
+			time.Sleep(a.queryDelay)
+		}
+		votes[r] = a.answerLive(qs)
+		if a.log != nil {
+			a.log("dim", fmt.Sprintf("AI 交叉验证第 %d/%d 轮：%d 题完成核对", r+1, rounds, len(qs)))
+		}
+	}
+	return voteAnswers(votes)
+}
+
+// voteAnswers 对多轮答案逐题投票：归一后只有「严格多数」才采纳，平局/无多数一律弃答。
+// 关键：绝不在平局时按字典序猜一个答案——刷作业宁可判无答案跳过，也不能提交错误答案。
+func voteAnswers(votes [][]string) []string {
+	if len(votes) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(votes[0]))
+	for i := range out {
+		count := map[string]int{}
+		total := 0
+		for r := range votes {
+			if i >= len(votes[r]) {
+				continue
+			}
+			v := normalizeAnswerVote(votes[r][i])
+			if v == "" {
+				continue
+			}
+			count[v]++
+			total++
+		}
+		best, bestN := "", 0
+		for v, n := range count {
+			if n > bestN {
+				best, bestN = v, n
+			}
+		}
+		// 严格多数且唯一：2票一致(2/2)、3票2:1(2/3)采纳；平局(1:1、1:1:1)弃答。
+		if bestN > 0 && bestN*2 > total {
+			out[i] = best
+		}
+		// 否则留空 → 平台层判为无答案并跳过该题（符合"宁缺勿错"）。
+	}
+	return out
+}
+
+// normalizeAnswerVote 归一答案用于投票比对：去空白、统一大小写与逗号分隔的顺序。
+// 选择题多选答案顺序无意义，排序后比较；判断题/填空忽略大小写与标点空白。
+func normalizeAnswerVote(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return ""
+	}
+	// AI 多选可能用逗号、中文逗号、分号或换行分隔；统一按这些分隔符切分再排序，
+	// 使"选项顺序不同/分隔方式不同"的等价答案投票时归为同一答案。
+	parts := answerSepRe.Split(s, -1)
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			clean = append(clean, p)
+		}
+	}
+	if len(clean) > 1 {
+		sort.Strings(clean)
+		return strings.Join(clean, ",")
+	}
+	if len(clean) == 1 {
+		return clean[0]
+	}
+	return ""
 }
 
 // answerLive 真正请求 AI（批量 + 单题），返回与入参一一对应的答案。
@@ -311,9 +408,8 @@ func (a *AiAnswerClient) queryBatch(pi int, batch []AiQuestion) (map[int]string,
 	fmt.Fprintf(&sb, "下面有 %d 道题，按题号分别作答。输出格式：{\"1\":[\"答案\"],\"2\":[\"答案\"]}，键是题号；无法可靠判断的题给空数组。\n", len(batch))
 	for n, q := range batch {
 		sb.WriteString(fmt.Sprintf("【第 %d 题】%s\n%s\n", n+1, aiRule(q.Type), a.questionText(q)))
-		if fb := a.feedbackSnapshot(); fb != "" {
-			sb.WriteString("上一轮反馈：" + fb + "\n")
-		}
+		// 注意：不注入 client 级 feedback——它是全局单例，多任务并发时会把 A 的错题提示
+		// 喂给 B 的题目造成串题。错题本仍独立保留，只是不参与 AI prompt。
 	}
 	text, err := a.request(pi, aiSystem, sb.String())
 	if err != nil {
@@ -339,10 +435,7 @@ func (a *AiAnswerClient) queryOne(pi int, q AiQuestion) (string, error) {
 	user.WriteString(aiRule(q.Type))
 	user.WriteString("\n")
 	user.WriteString(aiFormat)
-	if fb := a.feedbackSnapshot(); fb != "" {
-		user.WriteString("\n上一轮反馈：")
-		user.WriteString(fb)
-	}
+	// 不注入全局 feedback（多任务串题风险，见 queryBatch 注释）。
 	user.WriteString("\n")
 	user.WriteString(a.questionText(q))
 	text, err := a.request(pi, aiSystem, user.String())

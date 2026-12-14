@@ -48,9 +48,14 @@ func main() {
 	srv := web.NewServer(root)
 	srv.Wire()
 
-	port := "8090"
+	port := srv.ConfigStr("server", "port", "8090")
+	lanMode := srv.ConfigBool("server", "lan_mode", false)
+	bindHost := "127.0.0.1"
+	if lanMode {
+		bindHost = "0.0.0.0" // 内网开放：监听所有网卡，允许局域网设备访问
+	}
 	// 先绑定端口，成功后再开浏览器，避免打开一个连不上的页面。
-	listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+	listener, err := net.Listen("tcp", net.JoinHostPort(bindHost, port))
 	if err != nil {
 		fmt.Println("启动失败：", err)
 		return
@@ -58,7 +63,10 @@ func main() {
 	fmt.Println("============================================")
 	fmt.Println("  CourseHub Web · 刷课中枢（Go 单文件版）")
 	fmt.Println("============================================")
-	fmt.Println("  服务地址：http://localhost:" + port)
+	fmt.Println("  服务地址：http://" + bindHost + ":" + port)
+	if lanMode {
+		fmt.Println("  ⚠ 内网开放已开启，局域网设备可访问（请确认网络可信）")
+	}
 	fmt.Println("  关闭本窗口即停止服务")
 	fmt.Println()
 

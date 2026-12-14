@@ -16,7 +16,7 @@ import (
 func TestCSRFGuard(t *testing.T) {
 	handler := csrfGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}))
+	}), false)
 	cases := []struct {
 		name       string
 		method     string
@@ -77,7 +77,7 @@ func TestDoHomeworkCancellationHook(t *testing.T) {
 		stop func() bool
 	}
 	calls := make(chan invocation, 1)
-	srv.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), stop func() bool) error {
+	srv.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error {
 		calls <- invocation{keys, stop}
 		return nil
 	}
@@ -134,7 +134,7 @@ func TestHomeworkQueueAcceptsChaoxingCourseWork(t *testing.T) {
 		plat string
 	}
 	calls := make(chan invocation, 1)
-	srv.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), stop func() bool) error {
+	srv.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error {
 		calls <- invocation{keys, items[0].Extra["courseId"]}
 		return nil
 	}

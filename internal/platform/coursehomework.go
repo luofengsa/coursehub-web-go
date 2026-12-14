@@ -83,7 +83,7 @@ func parseHwQuestions(page string) []hwQ {
 		// 选项：aria-label='A 感知智能选择' → "A 感知智能选择"
 		opts := []string{}
 		for _, om := range reOptionLabel.FindAllStringSubmatch(body, -1) {
-			o := strings.TrimSpace(decode(om[1]))
+			o := cleanQuestionText(decode(om[1]))
 			if o != "" {
 				opts = append(opts, o)
 			}
@@ -124,6 +124,7 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 	if cb != nil {
 		cb(hw.Name, 10, fmt.Sprintf("作业共 %d 题", len(qs)))
 	}
+	s.emit("homework", "info", fmt.Sprintf("开始做作业：%s（共 %d 题）", hw.Name, len(qs)))
 
 	// 查答案：题库 → 手动 → AI。选择题答案归一为选项字母。
 	qt := func(code string) int {
@@ -141,10 +142,17 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		}
 	}
 	raw := make([]string, len(qs))
+	src := make([]string, len(qs)) // 每题答案来源：题库/手动/AI/无
 	for i, q := range qs {
 		raw[i] = BankQuery(q.title, qt(q.code), "")
+		if raw[i] != "" {
+			src[i] = "题库"
+		}
 		if raw[i] == "" && s.manual != nil {
 			raw[i] = s.manual.Get(q.title)
+			if raw[i] != "" {
+				src[i] = "手动题库"
+			}
 		}
 	}
 	if s.ai != nil && s.ai.Available() {
@@ -156,23 +164,63 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 			}
 		}
 		if len(miss) > 0 {
+			s.emit("homework", "info", fmt.Sprintf("%s：题库/手动未命中 %d 题，AI 搜题中…", hw.Name, len(miss)))
 			got := s.ai.Answer(miss)
 			for k, i := range idx {
 				if k < len(got) {
 					raw[i] = got[k]
+					if raw[i] != "" {
+						src[i] = "AI"
+					}
 				}
 			}
 		}
 	}
 	for i := range qs {
 		raw[i] = normalizeHwAnswer(qs[i], raw[i])
+		// AI 答出的题，把「题目+选项 → 最终答案」写入 AI 题库（下次直接命中）。
+		if src[i] == "AI" && raw[i] != "" && s.ai != nil && s.ai.Bank() != nil {
+			s.ai.Bank().Put(aiBankKey(qs[i].title, qs[i].opts), raw[i])
+		}
+		if src[i] == "" {
+			src[i] = "无答案"
+		}
+		// 逐题详情：题号/题型/答案来源/答案（题干截断）。
+		title := qs[i].title
+		if len(title) > 40 {
+			title = title[:40]
+		}
+		lv := "info"
+		if src[i] == "无答案" {
+			lv = "warn"
+		}
+		s.emit("homework", lv, fmt.Sprintf("%s 第%d/%d题[%s] 来源=%s 答案=%s（%s）", hw.Name, i+1, len(qs), qs[i].code, src[i], raw[i], title))
+		// 逐题进度：查完一题立即更新 workPreview（前端实时显示第几题/来源/答案）。
+		if s.preview != nil {
+			pq := make([]map[string]interface{}, len(qs))
+			for j, q := range qs {
+				st := "待答"
+				if j <= i {
+					st = "已答"
+					if src[j] == "无答案" {
+						st = "无答案"
+					}
+				}
+				pq[j] = core.M("idx", j+1, "title", q.title, "answer", raw[j], "src", src[j], "status", st)
+			}
+			s.preview(core.M("title", hw.Name, "total", len(qs), "done", i+1, "phase", "查答案中", "questions", pq))
+		}
 	}
 	if s.preview != nil {
-		pq := []map[string]interface{}{}
+		pq := make([]map[string]interface{}, len(qs))
 		for i, q := range qs {
-			pq = append(pq, core.M("title", q.title, "answer", raw[i]))
+			st := "已答"
+			if src[i] == "无答案" {
+				st = "无答案"
+			}
+			pq[i] = core.M("idx", i+1, "title", q.title, "answer", raw[i], "src", src[i], "status", st)
 		}
-		s.preview(core.M("title", hw.Name, "total", len(qs), "questions", pq, "phase", "已填答案"))
+		s.preview(core.M("title", hw.Name, "total", len(qs), "done", len(qs), "phase", "已填答案", "questions", pq))
 	}
 
 	// 提交前风控校验：status==3 才可直接提交；2 需验证码（程序侧停手）。
@@ -237,9 +285,17 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		"Referer":          hwURL,
 	})
 	if err != nil || !resp.OK() {
+		s.emit("homework", "err", fmt.Sprintf("%s 提交失败：HTTP %d", hw.Name, resp.Status))
 		return "failed", fmt.Errorf("提交失败 HTTP %d", resp.Status)
 	}
 	ok := core.JBool(core.JObj(core.Parse(resp.Body))["status"])
+	if ok && submit {
+		s.emit("homework", "ok", fmt.Sprintf("%s 已提交成功", hw.Name))
+	} else if ok {
+		s.emit("homework", "ok", fmt.Sprintf("%s 已暂存", hw.Name))
+	} else {
+		s.emit("homework", "err", fmt.Sprintf("%s 提交未被接受：%s", hw.Name, shortStr(resp.Body, 100)))
+	}
 	if cb != nil {
 		cb(hw.Name, 100, fmt.Sprintf("作业%s", statusWord2(ok && submit)))
 	}

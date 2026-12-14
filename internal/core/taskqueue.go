@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -302,6 +304,7 @@ func (q *TaskQueue) load() {
 	if json.Unmarshal(b, &arr) != nil {
 		return
 	}
+	restoredIDs := map[string]bool{}
 	for _, m := range arr {
 		j, err := json.Marshal(m)
 		if err != nil {
@@ -328,11 +331,22 @@ func (q *TaskQueue) load() {
 			close(t.done)
 		}
 		q.tasks.Store(t.ID, &t)
+		restoredIDs[t.ID] = true
 		q.evict(t.ID)
 	}
-	// 避免重启后新任务 id 与恢复的末段序号撞号：序号至少从恢复条数之后开始。
-	if q.seq.Load() < int64(len(arr)) {
-		q.seq.Store(int64(len(arr)))
+	// 避免重启后新任务 id 与恢复的末段序号撞号：
+	// ID 形如 T<毫秒>-<seq>，seq 应取历史 ID 里的最大序号+1，而不是数组长度——
+	// 终态任务只保留最近 500 条，len(arr) 远小于历史实际 seq，同毫秒提交会生成重复 ID 覆盖旧任务。
+	maxSeq := int64(len(arr))
+	for id := range restoredIDs {
+		if i := strings.LastIndex(id, "-"); i > 0 {
+			if n, err := strconv.ParseInt(id[i+1:], 10, 64); err == nil && n > maxSeq {
+				maxSeq = n
+			}
+		}
+	}
+	if q.seq.Load() < maxSeq {
+		q.seq.Store(maxSeq)
 	}
 }
 
@@ -543,6 +557,31 @@ func (q *TaskQueue) Cancel(id string) bool {
 		return v.(*Task).cancel()
 	}
 	return false
+}
+
+// ClearFinished 清除所有已结束（done/failed/cancelled）的任务，返回清除数量。
+// 运行中和排队中的任务不受影响。
+func (q *TaskQueue) ClearFinished() int {
+	n := 0
+	q.tasks.Range(func(k, v interface{}) bool {
+		st := v.(*Task).status()
+		if st == "done" || st == "failed" || st == "cancelled" {
+			q.tasks.Delete(k)
+			n++
+		}
+		return true
+	})
+	q.terminalMu.Lock()
+	q.terminal = q.terminal[:0]
+	q.terminalSet = map[string]bool{}
+	q.terminalMu.Unlock()
+	if n > 0 {
+		select {
+		case q.dirtySignal <- struct{}{}:
+		default:
+		}
+	}
+	return n
 }
 
 func (q *TaskQueue) Stats() map[string]interface{} {

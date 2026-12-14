@@ -24,12 +24,25 @@ func (s *Server) Wire() {
 	ai := platform.NewAiAnswerClient(s.config, func(level, msg string) { s.log(level, "[AI] "+msg) })
 	ai.SetBank(s.aiBank) // AI 答过的题写入 AI 题库，下次直接命中
 	manual := s.manual
+	stealth := core.NewStealth(s.config) // 防风控：休息/夜间暂停/限速
+
+	// 结构化事件 → 任务动态（logstore），补上账号/平台维度。
+	eventOf := func(slug, plat string) platform.EventSink {
+		return func(tag, level, msg string) {
+			if s.logStore != nil {
+				s.logStore.Add(level, msg, slug, plat, tag)
+			}
+		}
+	}
 
 	// 断网恢复：所有平台请求网络错误时等待恢复再重试
 	guard := core.NewNetGuard(func(level, msg string) { s.log(level, msg) }, nil)
 
 	zhsOf := func(slug string) *platform.Zhs {
 		z := platform.NewZhs(s.root, stateOf(slug), s.config.Get("question_bank", "token"), func(level, msg string) { s.log(level, msg) })
+		z.SetEvent(eventOf(slug, "zhs"))
+		z.SetStealth(stealth)
+		z.SetMistakes(s.mistakeStore)
 		z.SetSpeed(s.config.GetFloat("plats", "zhs_speed", 4))
 		z.SetAISpeed(s.config.GetFloat("plats", "zhs_ai_speed", 10)) // AI 智课单独倍速（应用设置，不写死）
 		z.SetAI(ai)                                                  // 作业答题：题库/手动未命中时用 AI 兜底
@@ -55,9 +68,12 @@ func (s *Server) Wire() {
 		_ = ic.LoadAuth(slug, stateOf(slug))
 		return ic
 	}
-	cxOf := func(slug string, task *core.Task) *platform.Chaoxing {
+	cxOf := func(slug string, task *core.Task, previewFn func(map[string]interface{})) *platform.Chaoxing {
 		cx := platform.NewChaoxing(stateOf(slug))
 		cx.Http().SetGuard(guard)
+		cx.SetEvent(eventOf(slug, "chaoxing"))
+		cx.SetStealth(stealth)
+		cx.SetMistakes(s.mistakeStore)
 		if task != nil {
 			cx.SetStop(task.Cancelled) // 取消任务时刷课循环尽快退出
 		}
@@ -73,11 +89,14 @@ func (s *Server) Wire() {
 				}
 			}
 		}
+		if previewFn != nil {
+			prev = previewFn // 作业答题逐题进度覆盖
+		}
 		cx.Configure(ai, manual, prev, platform.NewCxCaptcha(cx.Http(), s.config.Get("captcha", "ocr_url"),
 			s.config.GetBool("captcha", "enabled", false), func(level, msg string) { s.log(level, msg) }), vsink)
 		return cx
 	}
-	cxPlain := func(slug string) *platform.Chaoxing { return cxOf(slug, nil) }
+	cxPlain := func(slug string) *platform.Chaoxing { return cxOf(slug, nil, nil) }
 
 	s.CoursesFn = func(plat, account string, deep bool) ([]core.CourseRow, error) {
 		slug := account
@@ -122,37 +141,43 @@ func (s *Server) Wire() {
 		case "icve":
 			return icveOf(slug).Brush(rows, cb)
 		case "chaoxing":
-			return cxOf(slug, task).Brush(rows, cb)
+			return cxOf(slug, task, nil).Brush(rows, cb)
 		}
 		return fmt.Errorf("未知平台：%s", plat)
 	}
 
-	s.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), stop func() bool) error {
+	s.DoHomeworkFn = func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error {
 		slug := account
 		if slug == "" {
 			slug = s.profiles.Current()
 		}
 		// 按 key 前缀分组：cxhw:/cx: → 学习通，其它 → 智慧树
-		cxItems, zhsKeys := []core.HomeworkItem{}, []string{}
+		cxItems, zhsItems := []core.HomeworkItem{}, []core.HomeworkItem{}
 		cxKeys := map[string]bool{}
 		for _, k := range keys {
 			if strings.HasPrefix(k, "cxhw:") || strings.HasPrefix(k, "cx:") {
 				cxKeys[k] = true
-			} else {
-				zhsKeys = append(zhsKeys, k)
 			}
 		}
 		for _, it := range items {
 			if cxKeys[it.Key] {
 				cxItems = append(cxItems, it)
+			} else if strings.HasPrefix(it.Key, "zhs:") {
+				zhsItems = append(zhsItems, it)
 			}
 		}
 		var errs []string
 		if len(cxItems) > 0 {
-			cx := cxOf(slug, nil)
+			cx := cxOf(slug, nil, preview)
+			stealth.PauseIfNight(func(l, m string) { s.log(l, m) })
 			for i, hw := range cxItems {
 				if stop != nil && stop() {
 					break
+				}
+				// 防风控：每份作业之间自适应延迟 + 每 N 份休息。
+				if i > 0 {
+					stealth.AdaptiveSleep()
+					stealth.RestAfterUnit(func(l, m string) { s.log(l, m) })
 				}
 				wrap := func(n string, pct float64, d string) { cb(n, float64(i+1)*100/float64(len(cxItems)), d) }
 				var res string
@@ -172,8 +197,14 @@ func (s *Server) Wire() {
 				}
 			}
 		}
-		if len(zhsKeys) > 0 {
-			if err := zhsOf(slug).DoHomework(zhsKeys, cb, stop); err != nil {
+		if len(zhsItems) > 0 {
+			// 直接用前端传入的完整 items（含 examId/stuExamId），不再 ScanHomework 重查——
+			// 多余的扫描会刷新 studentexam 会话，导致后续 doHomework 被判"传入参数异常/弹出滑块验证"。
+			z := zhsOf(slug)
+			if preview != nil {
+				z.SetPreview(preview)
+			}
+			if err := z.DoHomeworkItems(zhsItems, cb, stop); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -181,6 +212,41 @@ func (s *Server) Wire() {
 			return fmt.Errorf("%s", strings.Join(errs, "; "))
 		}
 		return nil
+	}
+
+	// 重做作业：智慧树先 saveCourseTran 重置，再重新答题；错题反馈会自动辅助 AI。
+	s.RedoFn = func(account string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		zhsItems := []core.HomeworkItem{}
+		for _, it := range items {
+			if strings.HasPrefix(it.Key, "zhs:") {
+				zhsItems = append(zhsItems, it)
+			}
+		}
+		if len(zhsItems) == 0 {
+			return fmt.Errorf("没有可重做的智慧树作业")
+		}
+		z := zhsOf(slug)
+		for _, hw := range zhsItems {
+			if stop != nil && stop() {
+				break
+			}
+			if err := z.RedoHomework(hw); err != nil {
+				cb(hw.Name, 100, "重做重置失败："+err.Error())
+				return err
+			}
+			// 清掉该作业旧错题，重做后重新记录。
+			if s.mistakeStore != nil {
+				s.mistakeStore.ClearForHomework(hw.Key)
+			}
+		}
+		if preview != nil {
+			z.SetPreview(preview)
+		}
+		return z.DoHomeworkItems(zhsItems, cb, stop)
 	}
 
 	s.VerifyFn = func() []map[string]interface{} {

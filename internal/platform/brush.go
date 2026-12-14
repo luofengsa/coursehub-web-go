@@ -196,12 +196,24 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 		cb("无课程", 100, "没有选中课程")
 		return nil
 	}
+	if s.stealth != nil {
+		s.stealth.PauseIfNight(s.stealthLog)
+	}
 	failures := []error{}
-	for _, row := range rows {
+	for ri, row := range rows {
+		// 防风控：课程之间自适应延迟 + 每 N 门休息。
+		if ri > 0 && s.stealth != nil {
+			s.stealth.AdaptiveSleep()
+			s.stealth.RestAfterUnit(s.stealthLog)
+		}
+		s.emit("brush", "info", "开始刷课："+row.Name)
 		if row.Extra["kind"] == "polymas" {
 			if err := s.brushPolymas(row, cb); err != nil {
 				s.debug("warn", row.Name+"："+err.Error())
+				s.emit("brush", "err", row.Name+" AI智课刷课失败："+err.Error())
 				failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
+			} else {
+				s.emit("brush", "ok", row.Name+" AI智课刷课完成")
 			}
 			continue
 		}
@@ -210,6 +222,7 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 		cid := row.Extra["courseId"]
 		if rac == "" {
 			cb(row.Name, 100, "跳过：缺少 racId")
+			s.emit("brush", "warn", row.Name+" 跳过：缺少 racId")
 			continue
 		}
 		// 跨站登录（study 域种 SESSION）——刷课前置，缺了上报会 421 无权限
@@ -230,6 +243,7 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 				fmt.Sprintf(`{"recruitAndCourseId":"%s"}`, rac))
 			if err != nil {
 				cb(row.Name, 100, "queryCourse 失败："+err.Error())
+				s.emit("brush", "err", row.Name+" queryCourse 失败："+err.Error())
 				failures = append(failures, fmt.Errorf("%s queryCourse：%w", row.Name, err))
 				continue
 			}
@@ -241,6 +255,7 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 			fmt.Sprintf(`{"recruitAndCourseId":"%s"}`, rac))
 		if err != nil {
 			s.debug("warn", row.Name+" videolist："+err.Error())
+			s.emit("brush", "err", row.Name+" 读取视频列表失败："+err.Error())
 			failures = append(failures, fmt.Errorf("%s videolist：%w", row.Name, err))
 			continue
 		}
@@ -258,6 +273,7 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 			}
 		}
 		s.debug("info", fmt.Sprintf("%s：%d 个视频，待刷 %d", row.Name, len(videos), len(pending)))
+		s.emit("brush", "info", fmt.Sprintf("%s：共 %d 个视频，待刷 %d", row.Name, len(videos), len(pending)))
 		cb(row.Name, 0, fmt.Sprintf("待刷 %d 个视频", len(pending)))
 		if recruitID == "" {
 			recruitID = "0"
@@ -286,21 +302,25 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 					strings.Contains(msg, "API code=421") || strings.Contains(msg, "该账号无权限") ||
 					strings.Contains(msg, "连续失败") || strings.Contains(msg, "从未确认") {
 					s.debug("err", row.Name+" 停止刷课："+msg)
+					s.emit("brush", "err", row.Name+" 停止刷课（已完成 "+strconv.Itoa(okCount)+"/"+strconv.Itoa(len(pending))+"）："+msg)
 					cb(row.Name, 100, "已停止："+msg)
 					failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
 					stopped = true
 					break
 				}
 				s.debug("warn", v.VideoID+"："+msg)
+				s.emit("brush", "warn", row.Name+" 视频 "+v.VideoID+" 失败："+msg)
 				failures = append(failures, fmt.Errorf("%s %s：%w", row.Name, v.VideoID, err))
 			} else {
 				okCount++
+				s.emit("brush", "ok", fmt.Sprintf("%s 视频 %s 完成（%d/%d）", row.Name, v.VideoID, okCount, len(pending)))
 			}
 		}
 		if stopped {
 			return errors.Join(failures...)
 		}
 		cb(row.Name, 100, fmt.Sprintf("课程完成 %d 个", okCount))
+		s.emit("brush", "ok", fmt.Sprintf("%s 刷课完成：%d/%d 个视频", row.Name, okCount, len(pending)))
 	}
 	return errors.Join(failures...)
 }

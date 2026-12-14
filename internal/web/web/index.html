@@ -27,6 +27,8 @@ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;backgroun
 .nav button:hover{background:var(--bg)}
 .nav button.active{background:color-mix(in srgb,var(--hi) 13%,transparent);color:var(--hi);font-weight:600}
 .nav .ic{width:18px;text-align:center;font-size:15px}
+/* 设置/日志：固定在侧栏底部，与主导航分隔 */
+.nav-foot{flex:0 0 auto;border-top:1px solid var(--stroke);margin-top:8px;padding-top:8px;overflow:visible}
 .side-foot{border-top:1px solid var(--stroke);padding-top:12px;font-size:12px;color:var(--sub)}
 .main{flex:1;min-width:0;padding:26px 32px 60px;max-width:1400px}
 .topbar{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:22px;gap:16px}
@@ -94,6 +96,14 @@ th,td{white-space:normal;overflow-wrap:anywhere}
 .fab .fab-badge{position:absolute;top:-8px;left:-8px;background:var(--err);color:#fff;border-radius:50%;min-width:20px;height:20px;font-size:11px;display:grid;place-items:center;padding:0 5px}
 .fab-wrap{position:relative;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
 @media(max-width:600px){.fab{right:12px;bottom:14px}.fab button{padding:11px 14px}}
+/* 题库表格：各列禁止折行，题干占满剩余宽度，来源/操作列固定不挤压 */
+.bankTable{table-layout:fixed;width:100%}
+.bankTable th,.bankTable td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bankTable th:nth-child(1),.bankTable td:nth-child(1){width:auto}
+.bankTable th:nth-child(2),.bankTable td:nth-child(2){width:22%}
+.bankTable th:nth-child(3),.bankTable td:nth-child(3){width:56px}
+.bankTable th:nth-child(4),.bankTable td:nth-child(4){width:80px}
+.bankTable th:nth-child(5),.bankTable td:nth-child(5){width:104px}
 /* 任务队列表格：列宽固定、文本省略号、进度条与操作列对齐 */
 .taskTable{table-layout:fixed;width:100%}
 .taskTable th,.taskTable td{vertical-align:middle;padding:9px 10px;overflow:hidden}
@@ -111,24 +121,58 @@ th,td{white-space:normal;overflow-wrap:anywhere}
   .topbar{flex-direction:column;align-items:stretch}.top-actions{flex-wrap:wrap}.top-actions #accSel,.global-acc{min-width:0;width:100%;max-width:100%}
   .dash-acc-wrap{flex-direction:column;align-items:stretch}.dash-acc-wrap b{font-size:14px}
   .card{padding:16px}.metric .val{font-size:26px}}
-/* 手机：侧栏转为顶部紧凑导航 */
+/* 手机：侧栏转为底部标签栏（thumb-friendly） */
 @media(max-width:600px){
   .layout{flex-direction:column}
-  .sidebar{width:100%;height:auto;position:static;flex-direction:row;flex-wrap:wrap;padding:8px;gap:4px;border-right:0;border-bottom:1px solid var(--stroke)}
-  .brand{width:100%;padding:2px 4px 8px}.brand span{display:inline}
-  .nav{flex-direction:row;flex-wrap:wrap;gap:4px;overflow:visible;width:100%}
-  .nav button{width:auto;flex:1 1 auto;justify-content:center;padding:8px}
-  .nav button span:not(.ic){display:none}
-  .side-foot{display:none}
-  .main{padding:16px 12px 80px;max-width:100%}
+  /* 侧栏移到固定底部，横向滚动的图标导航，不占用顶部 */
+  .sidebar{position:fixed;left:0;right:0;bottom:0;top:auto;width:100%;height:auto;flex-direction:row;flex-wrap:nowrap;padding:4px 4px calc(4px + env(safe-area-inset-bottom));gap:0;border-right:0;border-top:1px solid var(--stroke);z-index:60;background:var(--surface);overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;mask-image:linear-gradient(90deg,#000 92%,transparent 100%);-webkit-mask-image:linear-gradient(90deg,#000 92%,transparent 100%)}
+  .sidebar::-webkit-scrollbar{display:none}
+  .brand,.side-foot{display:none}
+  .nav,.nav-foot{display:contents} /* 主导航与底部设置/日志按钮并入同一横向标签栏 */
+  .nav button{flex:0 0 auto;min-width:52px;width:auto;flex-direction:column;gap:2px;justify-content:center;padding:7px 6px;font-size:10px;text-align:center}
+  .nav button .ic{width:auto;font-size:18px;line-height:1}
+  .nav button span:not(.ic){display:block;white-space:nowrap}
+  .main{padding:14px 12px calc(78px + env(safe-area-inset-bottom));max-width:100%}
+  .topbar{margin-bottom:14px;gap:10px}
   .topbar h1{font-size:20px}
+  .top-actions{gap:6px;flex-wrap:wrap}
+  .top-actions #accSel{min-width:0;flex:1 1 140px}
   .card{padding:13px;border-radius:11px}
-  /* 登录弹窗自适应窄屏 */
-  #loginModal>div{width:calc(100vw - 24px)!important;max-width:440px;max-height:92vh;overflow-y:auto}
-  #lmQr{width:min(220px,60vw)!important;height:auto!important}
-  input,select{max-width:100%}
+  .metric .val{font-size:26px}
+  /* 输入控件字号≥16px 防止 iOS 自动缩放；触摸目标加大 */
+  input,select,textarea{font-size:16px!important;max-width:100%;padding:10px 12px}
+  .btn{padding:10px 14px;font-size:14px}
+  .btn.sm{padding:8px 11px;font-size:13px}
   .toolbar>*{flex:1 1 auto;min-width:0}
-  .logline{gap:6px}.logline .lv{width:40px}
+  /* 表格：课程表在窄屏变卡片，其余表格横向滚动 */
+  #hList,#tList,#bcList,#bkList{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .bankTable{min-width:560px}
+  #hList table,#tList table,#bcList table,#bkList table{min-width:520px}
+  th,td{padding:8px 8px;white-space:nowrap}
+  /* 课程表 → 卡片式：每行一张卡，竖排显示，无需横滑 */
+  .courseTable,thead,.courseTable tbody,.courseTable tr,.courseTable td{display:block;width:100%!important}
+  .courseTable thead{display:none}
+  .courseTable tr{background:var(--bg);border:1px solid var(--stroke);border-radius:10px;padding:10px 12px;margin-bottom:10px;position:relative}
+  .courseTable td{border:0;padding:4px 0;white-space:normal;display:flex;align-items:center;gap:8px;min-width:0!important}
+  .courseTable td::before{content:attr(data-label);font-size:11px;color:var(--sub);min-width:36px;flex-shrink:0}
+  .courseTable td.cck{position:absolute;top:10px;right:12px;width:auto!important;padding:0}
+  .courseTable td.cck::before{display:none}
+  .courseTable td.cname{font-weight:600;font-size:14px;padding-right:36px;line-height:1.4}
+  .courseTable td.cprog .bar{flex:1;min-width:60px}
+  .courseTable td.cact{padding-top:8px}
+  .courseTable td.cact::before{display:none}
+  /* 分组标题的 label 固定宽度改自适应 */
+  label[style*="min-width:190px"],[style*="margin-left:190px"]{min-width:0!important;margin-left:0!important}
+  .dash-acc-wrap{padding:12px}
+  .global-acc{width:100%;min-width:0}
+  /* 登录弹窗自适应窄屏 */
+  #loginModal>div,#infoModal>div{width:calc(100vw - 20px)!important;max-width:440px;max-height:92vh;overflow-y:auto}
+  #lmQr{width:min(220px,56vw)!important;height:auto!important}
+  .logline{gap:5px;font-size:11px}.logline .lv{width:36px;flex-shrink:0}
+  .logline .t{font-size:10px}
+  /* 悬浮按钮上移避开底部导航 */
+  .fab{right:10px;bottom:calc(72px + env(safe-area-inset-bottom))}
+  .fab button{padding:12px 16px;font-size:14px}
 }
 </style>
 </head>
@@ -137,6 +181,7 @@ th,td{white-space:normal;overflow-wrap:anywhere}
   <aside class="sidebar">
     <div class="brand"><div class="logo">C</div><span>CourseHub<small>刷课中枢 · Web</small></span></div>
     <nav class="nav" id="nav"></nav>
+    <nav class="nav nav-foot" id="navFoot"></nav>
     <div class="side-foot" id="sidefoot">连接中…</div>
   </aside>
   <main class="main">

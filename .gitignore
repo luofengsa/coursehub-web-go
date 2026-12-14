@@ -21,6 +21,8 @@ web-data/config.ini
 # 运行时数据目录（保留占位文件除外，见下）
 web-data/*.json
 web-data/*.jsonl
+web-data/*.bak
+web-data/*.bak*
 
 # 本地诊断样本/临时产物
 internal/platform/hw_task_dump.html

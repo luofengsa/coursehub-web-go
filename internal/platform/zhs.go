@@ -45,6 +45,10 @@ type Zhs struct {
 	root                                          string // 数据根（exe 目录）
 	token                                         string // 题库 token
 	log                                           func(level, msg string)
+	event                                         EventSink                                       // 结构化任务事件（→ 任务动态）
+	stealth                                       *core.Stealth                                   // 防风控：休息/夜间暂停/限速
+	mistakes                                      *core.MistakeStore                              // 错题本
+	preview                                       func(map[string]interface{})                    // 答题逐题进度回调
 	speed                                         float64                                         // 知到视频倍速（zhs_speed），每真实秒推进的虚拟秒数
 	aiSpeed                                       float64                                         // AI智课倍速（zhs_ai_speed），polymas 资源上报专用，可高于视频倍速
 	videoSink                                     func(name string, pct float64, played, dur int) // 逐视频进度（前端实时显示）

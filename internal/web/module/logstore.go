@@ -76,6 +76,14 @@ func (l *LogStore) ClearRecent() {
 	l.mu.Unlock()
 }
 
+// ClearAll 清空任务动态：内存 + 落盘文件（full-log.jsonl）。
+func (l *LogStore) ClearAll() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recent = []*LogEntry{}
+	_ = os.WriteFile(l.path, []byte{}, 0644)
+}
+
 // readAll 从文件倒序读取，按过滤条件取 limit 条（最新在前）。
 func (l *LogStore) readAll(account, tag, platform string, limit int) []*LogEntry {
 	if limit < 1 {

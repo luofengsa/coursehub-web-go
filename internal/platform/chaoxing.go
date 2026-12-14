@@ -38,6 +38,9 @@ type Chaoxing struct {
 	captcha   *CxCaptcha                                           // 验证码通关（可选）
 	videoSink func(name string, pct float64, played, duration int) // 视频进度回调（可选）
 	stop      func() bool                                          // 任务取消探测（可选，web 层绑定 task.Cancelled）
+	event     EventSink                                            // 结构化任务事件（→ 任务动态）
+	stealth   *core.Stealth                                        // 防风控：休息/夜间暂停/限速
+	mistakes  *core.MistakeStore                                   // 错题本
 }
 
 // SetStop 注入取消探测回调：返回 true 时刷课循环尽快退出，避免长视频无法取消。

@@ -23,9 +23,9 @@ const PAGES = [
   ['proxies','代理池','⇢','代理节点与健康检查'],
   ['schedules','计划任务','◷','定时与周期任务'],
   ['activity','任务动态','◈','所有账号的刷课与作业动态'],
+  // TODO(桌面端): 验证码人工处理页（带账号 cookie 打开验证窗口）留到单桌面端实现，Go Web 暂不做。
   ['settings','设置','⚙','答题来源与刷课参数'],
-  ['manual','手动题库','✎','预置题目答案'],
-  ['bankcache','题库缓存','▦','查看已缓存的题目答案'],
+  ['banks','题库','▦','题库缓存 / 手动题库 / AI 题库 三合一'],
   ['logs','日志','≡','运行记录'],
 ];
 
@@ -71,7 +71,10 @@ function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('sho
 function post(path,data){ return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})}); }
 
 function renderNav(){
-  $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${esc(ic)}</span><span>${esc(t)}</span></button>`).join('');
+  const btn=([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${esc(ic)}</span><span>${esc(t)}</span></button>`;
+  const footKeys=['settings','logs']; // 设置/日志固定在侧栏底部（移动端并入底部标签栏末尾）
+  $('nav').innerHTML = PAGES.filter(x=>!footKeys.includes(x[0])).map(btn).join('');
+  const nf=$('navFoot'); if(nf) nf.innerHTML = PAGES.filter(x=>footKeys.includes(x[0])).map(btn).join('');
   const p = PAGES.find(x=>x[0]===current);
   $('title').textContent = p[1]; $('subtitle').textContent = p[3];
   // 右侧悬浮操作条：作业页/课程页显示，其它页隐藏；按页面切换主按钮文案。
@@ -93,9 +96,9 @@ function updateFabCount(){
   const b=$('hwFabCount'); if(!b) return;
   b.textContent=n; b.style.display=n>0?'grid':'none';
 }
-function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
+function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,settings:pageSettings,manual:pageManual,bankcache:pageBankCache,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,settings:pageSettings,banks:pageBanks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -112,22 +115,22 @@ async function pageDashboard(){
       <select id="dashAcc" class="global-acc" onchange="setAccount(this.value)">${accountOptions(true)}</select></div>
     <div class="grid g4" id="metrics"></div><div class="section" id="dash2"></div>`;
   const da=$('dashAcc'); if(da) da.value=selectedAccount;
-  const [tq,ac,bank,manual]=await Promise.all([
+  const [tq,ac,bank,ai]=await Promise.all([
     api('/api/tasks'),api('/api/accounts'),
     api('/api/bank-cache').catch(()=>({count:0})),
-    api('/api/manual-answers').catch(()=>({answers:{}})),
+    api('/api/ai-answers').catch(()=>({answers:{}})),
   ]);
   const accounts=ac.items||[];
   const loggedCount=accounts.filter(a=>a.zhs||a.icve||a.chaoxing).length;
-  const manualCount=Object.keys(manual.answers||{}).length;
+  const aiCount=Object.keys(ai.answers||{}).length;
   $('metrics').innerHTML=[
     ['已登录账号', loggedCount+'/'+accounts.length, '共 '+accounts.length+' 个档案'],
     ['队列任务', tq.stats?.running??0, '运行中 / 共 '+(tq.stats?.total??0)],
     ['题库缓存', bank.count??0, '已缓存题目答案'],
-    ['手动题库', manualCount, '预置答案条目'],
+    ['AI 题库', aiCount, 'AI 答过的题'],
   ].map(([l,v,f])=>`<div class="card metric"><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
   $('dash2').innerHTML=`<div class="card" id="progCard"></div><div class="card"><h3>快速开始</h3><div class="desc">常用操作一步到位</div>
-    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('settings')">设置</button><button class="btn" onclick="go('manual')">手动题库</button></div></div>`;
+    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('settings')">设置</button><button class="btn" onclick="go('banks')">题库</button></div></div>`;
   renderProgCard(tq.items||[]);
   if(window._progTimer)clearInterval(window._progTimer);
   window._progTimer=setInterval(()=>{if(current==='dashboard')api('/api/tasks').then(d=>renderProgCard(d.items||[]));},2000);
@@ -166,7 +169,18 @@ function renderProgCardOne(t,multi){
   let h=`<div class="row spread"><b>${multi?`👤 ${esc(t.account||'当前账号')} · `:''}${esc(t.name||'')}</b><span class="tag hi">${esc(t.status)}</span></div><div class="small muted" style="margin-top:6px">${esc(t.message||'')}</div>
     <div class="bar" style="margin:8px 0"><i style="width:${mainPct}%"></i></div><div class="small muted">${mainPct}%</div>`;
   if(vs.length) h+=`<div style="margin-top:10px"><div class="small muted">并发视频（${vs.length} 路）</div>${vs.map(v=>`<div style="margin:6px 0"><div class="small muted">${esc(v.name)} ${Math.round(v.pct||0)}% · ${v.played||0}s/${v.duration||0}s</div><div class="bar"><i style="width:${v.pct||0}%"></i></div></div>`).join('')}</div>`;
-  if(hasWp){ const qs=(wp.questions||[]).slice(0,8); h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px"><div class="small muted">答题预览：${esc(wp.title||'')} · ${esc(wp.phase||'')} (${wp.total||0}题)</div>${qs.map(q=>`<div style="margin:5px 0;padding:5px;background:var(--surface);border-radius:6px"><div class="small">${esc(q.title||'')}</div><div class="small muted">→ ${esc(q.answer||'待答')}</div></div>`).join('')}</div>`; }
+  if(hasWp){
+    const qs=wp.questions||[], total=wp.total||qs.length, done=wp.done||0;
+    const qPct=total?Math.round(done/total*100):0;
+    const stTag=s=>s==='已答'?'ok':s==='无答案'?'err':'';
+    h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px">
+      <div class="row spread"><span class="small muted">📝 ${esc(wp.title||'')} · ${esc(wp.phase||'')}</span><span class="small">第 ${done}/${total} 题</span></div>
+      <div class="bar" style="margin:6px 0"><i style="width:${qPct}%"></i></div>
+      ${qs.map(q=>`<div style="margin:5px 0;padding:5px 7px;background:var(--surface);border-radius:6px;display:flex;gap:6px;align-items:flex-start">
+        <span class="tag ${stTag(q.status)}" style="flex-shrink:0">${q.idx||''} ${esc(q.status||'待答')}</span>
+        <div style="flex:1;min-width:0"><div class="small" style="word-break:break-all">${esc(q.title||'')}</div><div class="small muted">→ ${esc(q.answer||'待答')}${q.src?' · '+esc(q.src):''}</div></div>
+      </div>`).join('')}</div>`;
+  }
   return multi?`<div class="card" style="margin:8px 0;padding:10px;border:1px solid var(--stroke);border-radius:8px">${h}</div>`:h;
 }
 
@@ -299,7 +313,18 @@ function openLogin(plat,name,slugArg){
     if(plat==='icve') body=`<p class="small muted">智慧职教需从浏览器 F12 控制台执行 <code>localStorage.getItem('token')</code> 取得 token，粘贴到下方。</p>
       <textarea id="icveTok" placeholder="粘贴 sso token"></textarea>
       <button class="btn primary" style="margin-top:10px" onclick="doIcveToken()">保存 token</button>`;
-    else body=`<p class="small muted">用智慧树 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p>`;
+    else body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="zhsTabQr" onclick="zhsTab('qr')">扫码登录</button><button class="btn sm" id="zhsTabSlider" onclick="zhsTab('slider')">滑块验证助手</button></div>
+      <div id="zhsQrBox"><p class="small muted">用智慧树 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
+      <div id="zhsSliderBox" style="display:none">
+        <p class="small muted" style="line-height:1.7">刷课/作业提示"滑块验证"时按下面步骤操作：<br>
+        1. 点下方按钮打开智慧树官方页面<br>
+        2. 在官方页面登录并完成滑块验证<br>
+        3. 按 F12 → Application/应用 → Cookies → 复制 <code>zhihuishu.com</code> 下的全部 Cookie（或 Network 里任意请求的 Cookie 请求头）<br>
+        4. 粘贴到下方，点"导入并验证"</p>
+        <div class="row" style="gap:8px;margin:10px 0"><button class="btn sm" onclick="window.open('https://studyh5.zhihuishu.com/','_blank')">打开智慧树官方页</button></div>
+        <textarea id="zhsCookie" placeholder="粘贴 Cookie（JSON 数组或 k=v;k=v 串）" style="width:100%;min-height:90px"></textarea>
+        <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="importZhsCookie()">导入并验证</button></div>
+      </div>`;
   } else {
     // 学习通：两种登录 tab
     body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="tabQr" onclick="cxTab('qr')">二维码</button><button class="btn sm" id="tabPwd" onclick="cxTab('pwd')">账号密码</button></div>
@@ -310,6 +335,24 @@ function openLogin(plat,name,slugArg){
   window._loginPlat=plat; window._loginSlug=slug;
   if(plat==='zhs') startQr('zhs');
   else if(plat==='chaoxing') startQr('chaoxing');
+}
+function zhsTab(t){
+  const q=$('zhsQrBox'), s=$('zhsSliderBox'); if(!q||!s) return;
+  q.style.display=t==='qr'?'':'none'; s.style.display=t==='slider'?'':'none';
+  $('zhsTabQr').className='btn sm '+(t==='qr'?'primary':''); $('zhsTabSlider').className='btn sm '+(t==='slider'?'primary':'');
+  if(t==='qr'){ const img=$('lmQr'); if(img && !img.src) startQr('zhs'); }
+  if(t==='slider'){ if(window._qrTimer){clearInterval(window._qrTimer);window._qrTimer=null;} }
+}
+async function importZhsCookie(){
+  const text=($('zhsCookie')?.value||'').trim(); if(!text){ toast('请先粘贴 Cookie'); return; }
+  const d=await post('/api/qrlogin/import',{slug:window._loginSlug||'default',platform:'zhs',text});
+  if(!d.ok){ toast('导入失败：'+(d.message||'')); return; }
+  toast('已导入 '+d.count+' 项 Cookie，正在验证…');
+  const v=await api('/api/accounts/verify?account='+encodeURIComponent(window._loginSlug||'default'));
+  const items=v.items||[]; PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==(window._loginSlug||'default')).concat(items);
+  await loadAccounts(); loadNicknames().then(()=>renderPlatCards()); renderPlatCards();
+  if((items[0]||{}).zhs==='VALID'){ closeLogin(); toast('智慧树登录态已恢复'); }
+  else toast('已导入，但状态仍为 '+((items[0]||{}).zhs||'未知')+'，请确认 Cookie 完整');
 }
 function cxTab(t){
   $('cxQrBox').style.display=t==='qr'?'':'none'; $('cxPwdBox').style.display=t==='pwd'?'':'none';
@@ -384,6 +427,9 @@ async function doIcveToken(){
 
 /* ---------- 课程 ---------- */
 async function pageCourses(){
+  // 等账号列表就绪再渲染账号选择器，避免刚重启/首次进入时 ACCOUNTS 为空导致选择器无选项、
+  // 进而 pageAcc 落到错误账号、缓存读不到。
+  if(!ACCOUNTS.length){ try{ await loadAccounts(); }catch(e){} }
   $('content').innerHTML=accountPicker('courses','renderCourseBody')+'<div id="cBody"></div>';
   renderCourseBody();
 }
@@ -401,17 +447,24 @@ function renderCourseBody(){
   loadCourses(true);
 }
 let COURSE_ROWS=[];
+let _courseLoadSeq=0; // 防竞态：丢弃过期的异步加载结果
 async function loadCourses(cached){
+  const seq=++_courseLoadSeq;
   const btn=cached?$('cLoadBtn'):$('cRescanBtn');
   if(btn){btn.disabled=true;btn.textContent=cached?'读取中…':'扫描中…';}
-  const plat=$('cPlat').value, deep=$('cDeep').checked?1:0;
-  $('cList').innerHTML=`<div class="empty">${cached?'读取缓存中…':'正在重新扫描课程（可能较慢）…'}</div>`;
+  const platEl=$('cPlat'), deepEl=$('cDeep');
+  if(!platEl||!deepEl) return; // DOM 还没就绪，忽略
+  const plat=platEl.value, deep=deepEl.checked?1:0;
+  const list=$('cList'); if(!list) return;
+  list.innerHTML=`<div class="empty">${cached?'读取缓存中…':'正在重新扫描课程（可能较慢）…'}</div>`;
   const acc=pageAcc('courses');
   let url=`/api/courses?platform=${plat}&deep=${deep}`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
-  const d=await api(url);
+  let d;
+  try{ d=await api(url); }catch(e){ if(seq!==_courseLoadSeq)return; list.innerHTML=`<div class="empty">加载失败：${esc(e.message||'网络错误')}</div>`; return; }
+  if(seq!==_courseLoadSeq) return; // 已有更新的加载，丢弃本次结果
   if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
-  if(d.error){ $('cList').innerHTML=`<div class="empty">加载失败：${esc(d.message||d.error)}</div>`; return; }
+  if(d.error){ list.innerHTML=`<div class="empty">加载失败：${esc(d.message||d.error)}</div>`; return; }
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
@@ -427,11 +480,11 @@ function renderCoursesLocal(){
   const allAccounts=pageAcc('courses')==='';
   // 每项带 COURSE_ROWS 索引，全部账号下不同账号同 key 也不串位。
   const indexed=rows.map(r=>({r,idx:COURSE_ROWS.indexOf(r)}));
-  const courseRow=it=>{const r=it.r; const can=brushable(r); return `<tr><td>${can?`<input type="checkbox" class="cchk" aria-label="选择课程" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
-    <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
-    <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td>${can?`<button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)},${js(r.account||'')})">刷课</button>`:''}</td></tr>`;};
-  const table=items=>`<table><thead><tr><th>${items.some(it=>brushable(it.r))?'<input type="checkbox" aria-label="全选本课程" onchange="this.closest(\'table\').querySelectorAll(\'.cchk\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>${items.map(courseRow).join('')}</tbody></table>`;
+  const courseRow=it=>{const r=it.r; const can=brushable(r); return `<tr><td class="cck" data-label="">${can?`<input type="checkbox" class="cchk" aria-label="选择课程" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td class="cname" data-label="课程">${esc(r.name)}</td><td data-label="平台"><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
+    <td class="cprog" data-label="进度"><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
+    <td data-label="状态"><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
+    <td class="cact">${can?`<button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)},${js(r.account||'')})">刷课</button>`:''}</td></tr>`;};
+  const table=items=>`<table class="courseTable"><thead><tr><th>${items.some(it=>brushable(it.r))?'<input type="checkbox" aria-label="全选本课程" onchange="this.closest(\'table\').querySelectorAll(\'.cchk\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>${items.map(courseRow).join('')}</tbody></table>`;
   let body;
   if(allAccounts){
     // 全部账号：按账号分组，每组一个折叠块。
@@ -484,10 +537,9 @@ async function pageHomework(){
   renderHomeworkBody();
 }
 function renderHomeworkBody(){
-  const plat=getFilter('hPlat',''), undone=getFilter('hUndone','1'), course=getFilter('hCourse','');
+  const plat=getFilter('hPlat',''), undone=getFilter('hUndone','1');
   $('hBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="hPlat" onchange="saveFilter('hPlat',this.value)">${platOptions(plat)}</select>
-    <select id="hCourse" onchange="saveFilter('hCourse',this.value);renderHomework()"><option value="">全部课程</option></select>
     <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="saveFilter('hUndone',this.checked?'1':'0');renderHomework()"> 只看未完成</label>
     <button class="btn primary" id="hScanBtn" onclick="loadHomework(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn" id="hCacheBtn" onclick="loadHomework(true)">读缓存</button>
@@ -507,11 +559,6 @@ async function loadHomework(cached){
   const d=await api(url);
   if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
   HW_ROWS=d.items||[];
-  // 课程下拉
-  const courses=[...new Set(HW_ROWS.map(r=>r.course))];
-  const hc=$('hCourse'); const prev=hc.value||getFilter('hCourse','');
-  hc.innerHTML='<option value="">全部课程</option>'+courses.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
-  if(courses.includes(prev)) hc.value=prev; saveFilter('hCourse',hc.value);
   renderHomework();
 }
 // 可本地作答：智慧树作业 + 学习通课程作业（cxhw:，章节检测 cx: 走刷课流程）。
@@ -520,8 +567,13 @@ function isHwSelectable(r){
   if(r.platform==='chaoxing') return String(r.key||'').startsWith('cxhw:') || String(r.key||'').startsWith('cx:');
   return false;
 }
+function toggleHwGroup(gkey){
+  if(!window._hwOpen) window._hwOpen={};
+  window._hwOpen[gkey]=!window._hwOpen[gkey];
+  renderHomework();
+}
 function renderHomework(){
-  let rows=HW_ROWS.filter(r=>!$('hCourse').value || r.course===$('hCourse').value);
+  let rows=HW_ROWS.slice();
   if($('hUndone').checked) rows=rows.filter(r=>!(r.state&&(r.state.includes('已完成')||r.state.includes('已提交'))));
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
@@ -538,16 +590,28 @@ function renderHomework(){
   </tbody></table>`;
   // 每项带 HW_ROWS 中的索引，避免全部账号下不同账号同 key 串位。
   const indexed=rows.map(r=>({r,idx:HW_ROWS.indexOf(r)}));
+  // 课程分组默认收起，点击标题展开；展开状态记在内存，切页回来仍保持。
+  if(!window._hwOpen) window._hwOpen={};
+  const courseGroup=(gkey,course,items)=>{
+    const open=!!window._hwOpen[gkey];
+    return `<div style="margin:10px 0;border:1px solid var(--stroke);border-radius:10px;overflow:hidden">
+      <div class="row spread" style="padding:10px 12px;cursor:pointer;background:var(--bg)" onclick="toggleHwGroup(${js(gkey)})">
+        <span><b style="margin-right:6px">${open?'▾':'▸'}</b>${groupTitle(course,items)}</span>
+        <span class="small muted">${items.length} 项 · ${open?'收起':'展开'}</span>
+      </div>
+      ${open?`<div style="padding:0 10px 10px">${hwTable(items)}</div>`:''}
+    </div>`;
+  };
   let body;
   if(allAccounts){
     const byAcc=Object.create(null);
     indexed.forEach(it=>{const k=it.r.account||'_';(byAcc[k]=byAcc[k]||{name:it.r.accountName||it.r.account||'未命名账号',courses:Object.create(null)});(byAcc[k].courses[it.r.course]=byAcc[k].courses[it.r.course]||[]).push(it);});
     body=Object.entries(byAcc).map(([slug,g])=>`<div class="card" style="margin-bottom:14px"><div class="row spread"><b>👤 ${esc(g.name)}</b><span class="small muted">${indexed.filter(it=>(it.r.account||'_')===slug).length} 项</span></div>
-      ${Object.entries(g.courses).map(([course,items])=>`<div style="margin:12px 0"><div class="row spread" style="padding:6px 0;border-bottom:1px solid var(--stroke)"><b>${groupTitle(course,items)}</b><span class="small muted">${items.length} 项</span></div>${hwTable(items)}</div>`).join('')}</div>`).join('');
+      ${Object.entries(g.courses).map(([course,items])=>courseGroup(slug+'|'+course,course,items)).join('')}</div>`).join('');
   } else {
     const groups=Object.create(null);
     indexed.forEach(it=>{(groups[it.r.course]=groups[it.r.course]||[]).push(it);});
-    body=Object.entries(groups).map(([course,items])=>`<div style="margin-bottom:18px"><div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)"><b>${groupTitle(course,items)}</b><span class="small muted">${items.length} 项作业</span></div>${hwTable(items)}</div>`).join('');
+    body=Object.entries(groups).map(([course,items])=>courseGroup('course|'+course,course,items)).join('');
   }
   $('hList').innerHTML=body+(indexed.some(it=>isHwSelectable(it.r))?'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">提交选中的作业</button></div>':'');
   updateFabCount();
@@ -571,7 +635,7 @@ async function doHomework(){
 
 /* ---------- 队列池 ---------- */
 async function pageTasks(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button></div><div id="tList"></div></div>`;
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button><button class="btn sm danger" onclick="clearFinishedTasks()">清除已完成</button></div><div id="tList"></div></div>`;
   renderTasks();
   if(window._taskTimer) clearInterval(window._taskTimer);
   window._taskTimer=setInterval(()=>{ if(current==='tasks') renderTasks(); },1500);
@@ -606,6 +670,11 @@ async function renderTasks(){
   });
 }
 async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已取消'); refresh(); }
+async function clearFinishedTasks(){
+  if(!confirm('清除所有已完成/失败/已取消的任务记录？运行中和排队中的任务不受影响。')) return;
+  const d=await post('/api/tasks/clear',{});
+  toast('已清除 '+(d.count||0)+' 条'); renderTasks();
+}
 
 /* ---------- 日志 ---------- */
 async function pageLogs(){
@@ -681,34 +750,48 @@ async function toggleSchedule(id,enabled){ await post('/api/schedules/toggle',{i
 async function removeSchedule(id){ await post('/api/schedules/remove',{id}); refresh(); }
 
 /* ---------- 任务动态（对齐 Java） ---------- */
-const TAG_META={'task-start':'任务开始','filter':'筛选','course-start':'课程开始','chapter':'章节','course-done':'课程完成','task-end':'任务结束','homework':'作业','login':'登录'};
+const TAG_META={'task-start':'任务开始','filter':'筛选','course-start':'课程开始','chapter':'章节','course-done':'课程完成','task-end':'任务结束','homework':'作业','brush':'刷课','login':'登录'};
+const LEVEL_META={ok:'成功',info:'信息',warn:'警告',err:'错误'};
 let ACT_ACC='',ACT_TAG='',ACT_PLAT='';
 async function pageActivity(){
   $('content').innerHTML=`<div class="card"><div class="toolbar" style="gap:8px"><h3 style="margin:0">任务动态</h3><span class="spacer"></span>
     <select id="actAcc" onchange="ACT_ACC=this.value;renderActivity()"><option value="">全部账号</option></select>
     <select id="actPlat" onchange="ACT_PLAT=this.value;renderActivity()">${platOptions()}</select>
     <select id="actTag" onchange="ACT_TAG=this.value;renderActivity()"><option value="">全部类型</option></select>
-    <button class="btn sm" onclick="renderActivity()">↻</button></div><div id="actList" style="margin-top:12px"></div></div>`;
+    <select id="actLevel" onchange="renderActivity()"><option value="">全部级别</option><option value="err">只看错误</option><option value="warn">只看警告</option><option value="ok">只看成功</option><option value="info">只看信息</option></select>
+    <input id="actQ" placeholder="搜索内容" style="min-width:140px;padding:6px" oninput="renderActivity()">
+    <button class="btn sm" onclick="renderActivity()">↻</button><button class="btn sm danger" onclick="clearActivity()">清除动态</button></div><div id="actList" style="margin-top:12px"></div></div>`;
   const [tags,accs]=await Promise.all([api('/api/logs/activity/tags'),api('/api/accounts')]);
   const ts=$('actTag'); if(ts) ts.innerHTML='<option value="">全部类型</option>'+(tags.tags||[]).map(t=>`<option value="${esc(t)}">${esc(TAG_META[t]||t)}</option>`).join('');
   const as=$('actAcc'); if(as) as.innerHTML='<option value="">全部账号</option>'+(accs.items||[]).map(a=>`<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join('');
   renderActivity();
+  if(window._actTimer) clearInterval(window._actTimer);
+  window._actTimer=setInterval(()=>{ if(current==='activity') renderActivity(); },3000);
 }
 async function renderActivity(){
   let u='/api/logs/activity?limit=300';
   if(ACT_ACC) u+='&account='+encodeURIComponent(ACT_ACC);
   if(ACT_PLAT) u+='&platform='+encodeURIComponent(ACT_PLAT);
   if(ACT_TAG) u+='&tag='+encodeURIComponent(ACT_TAG);
-  const d=await api(u); const rows=d.items||[]; const el=$('actList'); if(!el) return;
-  el.innerHTML=rows.length?rows.map(r=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-    <div><span class="tag ${r.level==='ok'?'ok':(r.level==='warn'||r.level==='err')?'err':''}">${esc(TAG_META[r.tag]||r.tag||r.level)}</span> <span>${esc(r.message)}</span></div>
-    <span class="small muted">${esc(r.account||'')} ${esc(platLabel(r.platform))} · ${new Date(r.time).toLocaleString()}</span></div>`).join(''):'<div class="empty">暂无动态，刷课/做作业后会记录</div>';
+  const d=await api(u); let rows=d.items||[]; const el=$('actList'); if(!el) return;
+  const lv=($('actLevel')||{}).value||'', q=(($('actQ')||{}).value||'').toLowerCase();
+  if(lv) rows=rows.filter(r=>r.level===lv);
+  if(q) rows=rows.filter(r=>String(r.message||'').toLowerCase().includes(q)||String(r.account||'').toLowerCase().includes(q));
+  const lvTag=v=>`<span class="tag ${v==='ok'?'ok':v==='warn'?'warn':v==='err'?'err':''}">${esc(LEVEL_META[v]||v||'')}</span>`;
+  el.innerHTML=rows.length?rows.map(r=>`<div style="padding:9px 0;border-bottom:1px solid var(--stroke)">
+    <div class="row" style="gap:8px;flex-wrap:wrap">${lvTag(r.level)}<span class="tag">${esc(TAG_META[r.tag]||r.tag||'')}</span><span>${esc(r.message)}</span>${/滑块|验证码/.test(r.message||'')?`<button class="btn sm" onclick="go('platforms')">去验证</button>`:''}</div>
+    <div class="small muted" style="margin-top:3px">${esc(r.account||'')} ${esc(r.platform?platLabel(r.platform):'')} · ${new Date(r.time).toLocaleString()}</div></div>`).join(''):'<div class="empty">暂无动态，刷课/做作业后会记录</div>';
+}
+async function clearActivity(){
+  if(!confirm('清除所有任务动态记录？（不影响账号、题库等数据）')) return;
+  await post('/api/logs/clear',{scope:'activity'});
+  toast('已清除任务动态'); renderActivity();
 }
 
 /* ---------- 设置（答题来源） ---------- */
 // 每项配置的作用说明（key 对应 config.ini 的 key）。
 const CFG_DESC={
-  zhs_jobs:'知到视频刷课并发课程数。⚠️ 同账号不要>1，多开会触发多窗口(-10)与验证码(-12)，建议保持 1。',
+  zhs_jobs:'知到视频刷课并发课程数。注意：同账号不要>1，多开会触发多窗口(-10)与验证码(-12)，建议保持 1。',
   zhs_speed:'知到视频倍速。协议实测 4x 安全；太高或多线程易风控。',
   zhs_ai_speed:'AI 智课(polymas)专用倍速，不受视频令牌互斥限制，可用更高倍速；不写死，改这里即可。',
   learn_optional:'知到是否学习"可选任务"章节。',
@@ -719,6 +802,7 @@ const CFG_DESC={
   rest_every:'每刷 N 个章节休息一次，0=不休息。', rest_seconds:'每次休息的随机秒数区间，如 15-30。',
   night_off:'夜间暂停刷课。', night_from:'夜间暂停起始小时(0-23)。', night_to:'夜间暂停结束小时(0-23)。',
   max_per_day:'每天最多刷的视频/任务数，0=不限。', device_tag:'设备标识，用于伪装固定客户端。可从预设选择（Chrome/Edge/Safari + 系统），也可自定义。',
+  lan_mode:'内网开放：开启后服务监听 0.0.0.0，局域网设备可访问（设置后需重启服务生效）。请仅在可信网络内开启。', port:'Web 服务监听端口（设置后需重启服务生效）。',
   enable:'是否启用作业功能。', threshold:'作业达标分数阈值。', max_submit:'单份作业最大提交次数。', require_all:'要求全部题目都有答案才提交（避免缺答被判错）。',
   enabled:'启用题库/AI/验证码自动通关。', token:'题库 API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
   url:'题库查询接口地址。', endpoint:'AI 接口地址(OpenAI 兼容，含 /v1)。', key:'AI API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
@@ -794,24 +878,174 @@ async function checkUpdate(){
 }
 
 /* ---------- 手动题库 ---------- */
-async function pageManual(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">手动题库</h3><span class="spacer"></span><button class="btn sm" onclick="pageManual()">↻</button></div>
-    <div class="desc small muted">题库和 AI 都查不到时使用。题干支持关键字匹配。</div>
-    <div class="row" style="gap:8px;margin:12px 0"><input id="mqT" placeholder="题目（完整或关键字）" style="flex:2;padding:8px"><input id="mqA" placeholder="答案" style="flex:1;padding:8px"><button class="btn primary" onclick="saveManual()">保存</button></div>
-    <div id="mList"></div></div>`;
-  const d=await api('/api/manual-answers'); const ans=d.answers||{}; const ks=Object.keys(ans);
-  $('mList').innerHTML=ks.length?ks.map(k=>`<div class="row spread" style="padding:7px 0;border-bottom:1px solid var(--stroke)"><div style="flex:1"><div>${esc(k)}</div><div class="small muted">→ ${esc(ans[k])}</div></div><button class="btn sm danger" data-k="${esc(k)}" onclick="delManual(this.dataset.k)">删除</button></div>`).join(''):'<div class="empty">暂无手动答案</div>';
+/* ---------- 题库（三合一：题库缓存 / 手动题库 / AI 题库） ---------- */
+// 答案格式样例：写题库时按题型填写，系统提交时自动适配。
+const ANSWER_FORMAT_HELP=`<div class="small muted" style="line-height:1.7;margin:6px 0 10px;padding:8px 10px;background:var(--bg);border-radius:8px">
+  <b style="color:var(--text)">答案格式样例：</b><br>
+  · 单选题：写选项内容，如 <code>人工智能</code>；也可写字母 <code>A</code> 或选项ID<br>
+  · 多选题：多个答案用 <code>#</code> 或逗号/顿号/空格分隔，如 <code>A#B#C</code>（题库里常见的格式）、<code>选项一#选项二</code>、<code>A,B,D</code><br>
+  · 判断题：写 <code>正确</code> / <code>错误</code>（也接受 对/错、true/false、√/×）<br>
+  · 填空题：多个空用 <code>#</code> 或逗号分隔，如 <code>北京#2024</code> 或 <code>北京,2024</code><br>
+  <span style="color:var(--hi)"># 是题库标准分隔符，系统会自动识别；也支持逗号/顿号/分号/换行/空格。建议写选项文字，避免用会变化的数字ID。</span></div>`;
+// 导出题库缓存为 JSON 文件下载。
+async function exportBank(){
+  const d=await api('/api/bank/export');
+  if(!d.ok){ toast('导出失败'); return; }
+  const blob=new Blob([JSON.stringify(d.bank||{},null,2)],{type:'application/json'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='coursehub-question-bank-'+new Date().toISOString().slice(0,10)+'.json';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
+  toast('已导出 '+(d.count||0)+' 条题库');
 }
-async function saveManual(){ const t=$('mqT').value.trim(),a=$('mqA').value.trim(); if(!t){toast('请填题目');return;} await post('/api/manual-answers/save',{title:t,answer:a}); pageManual(); }
-async function delManual(k){ await post('/api/manual-answers/save',{title:k,answer:''}); pageManual(); }
-
-/* ---------- 题库缓存 ---------- */
-async function pageBankCache(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">题库缓存</h3><span class="spacer"></span><input id="bcQ" placeholder="搜索题干/答案" style="min-width:180px;padding:7px" oninput="renderBank()"><span class="small muted" id="bcN"></span><button class="btn sm" onclick="pageBankCache()">↻</button></div>
-    <div class="desc small muted">刷课/做作业查过的题目答案会自动缓存，下次直接命中。</div><div id="bcList"></div></div>`;
-  const d=await api('/api/bank-cache'); window._BANK=d.items||[]; renderBank();
+// 导入题库弹窗：粘贴 JSON（{题型|题干:答案}）选择目标。
+function showImportBank(){
+  showInfoModal('导入题库', `<div class="small muted" style="line-height:1.6;margin-bottom:8px">粘贴题库 JSON（格式 <code>{"题型|题干":"答案"}</code>，兼容纯 <code>{"题干":"答案"}</code>），选择导入目标后合并到本地缓存。</div>
+    <select id="ibTarget" style="width:100%;margin-bottom:8px"><option value="shared">共享题库（所有账号）</option>${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}">档案：${esc(a.name)}</option>`).join('')}</select>
+    <textarea id="ibJson" placeholder='{"1|什么是人工智能？":"计算机科学的一个分支"}' style="width:100%;min-height:160px;font-family:monospace"></textarea>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary" onclick="doImportBank()">导入</button></div>`);
 }
-function renderBank(){ const q=($('bcQ')?.value||'').toLowerCase(); const rows=(window._BANK||[]).filter(r=>(r.title||'').toLowerCase().includes(q)||(r.answer||'').toLowerCase().includes(q)); if($('bcN'))$('bcN').textContent=`${rows.length} 条`; if(!$('bcList'))return; $('bcList').innerHTML=rows.length?`<table><thead><tr><th>题干</th><th>答案</th><th>题型</th><th>来源</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.title)}</td><td>${esc(r.answer)}</td><td><span class="tag">${esc(r.qtype||'—')}</span></td><td class="small muted">${esc(r.account)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">暂无缓存</div>'; }
+async function doImportBank(){
+  const text=($('ibJson')?.value||'').trim(); if(!text){ toast('请粘贴题库 JSON'); return; }
+  let bank; try{ bank=JSON.parse(text); }catch(e){ toast('JSON 格式错误：'+e.message); return; }
+  if(!bank||typeof bank!=='object'||Array.isArray(bank)){ toast('JSON 应为对象（题干→答案）'); return; }
+  const target=($('ibTarget')?.value||'shared');
+  const d=await post('/api/bank/import',{target,bank});
+  if(d.ok){ closeInfoModal(); toast('已导入 '+d.count+' 条到 '+target); pageBanks(); }
+  else toast('导入失败：'+(d.message||''));
+}
+function setBankTab(t){ window._bankTab=t; pageBanks(); }
+async function pageBanks(){
+  const tab=window._bankTab||'all';
+  const tabs=[['all','🔍 全部搜索'],['cache','题库缓存'],['manual','手动题库'],['ai','AI 题库']];
+  const tabBar=`<div class="row wrap" style="gap:8px;margin-bottom:14px">${tabs.map(([k,n])=>`<button class="btn sm ${k===tab?'primary':''}" onclick="setBankTab(${js(k)})">${n}</button>`).join('')}<span class="spacer"></span><button class="btn sm" onclick="exportBank()">⬇ 导出题库</button><button class="btn sm" onclick="showImportBank()">⬆ 导入题库</button><button class="btn sm" onclick="pageBanks()">↻</button></div>`;
+  $('content').innerHTML=`<div class="card">${tabBar}<div id="bankContent"><div class="empty">加载中…</div></div></div>`;
+  if(tab==='all'){
+    // 三个题库一起加载，统一搜索。
+    const [cacheD,manualD,aiD]=await Promise.all([api('/api/bank-cache'),api('/api/manual-answers'),api('/api/ai-answers')]);
+    window._ALL_BANKS={
+      cache:cacheD.items||[],
+      manual:manualD.answers||{},
+      ai:aiD.answers||{},
+    };
+    $('bankContent').innerHTML=`<div class="desc small muted" style="margin-bottom:10px">同时搜索题库缓存、手动题库、AI 题库三个来源，输入关键字即可跨库查找。</div>
+      <div class="row" style="gap:8px;margin-bottom:10px"><input id="bkQ" placeholder="跨三个题库搜索题干/答案" style="flex:1;padding:7px" oninput="renderAllBank()"><span class="small muted" id="bkN"></span></div><div id="bkList"></div>`;
+    renderAllBank();
+  } else if(tab==='cache'){
+    const d=await api('/api/bank-cache'); window._BANK=d.items||[];
+    $('bankContent').innerHTML=`<div class="desc small muted" style="margin-bottom:10px">刷课/做作业查过的题目答案自动缓存，下次直接命中（优先级最高）。</div>
+      <div class="row" style="gap:8px;margin-bottom:10px"><input id="bkQ" placeholder="搜索题干/答案" style="flex:1;padding:7px" oninput="renderBankTable()"><span class="small muted" id="bkN"></span></div><div id="bkList"></div>`;
+    renderBankTable();
+  } else {
+    const url=tab==='manual'?'/api/manual-answers':'/api/ai-answers';
+    const d=await api(url); const ans=d.answers||{};
+    window._BANK_MAP=ans;
+    const desc=tab==='manual'?'题库和 AI 都查不到时使用，题干支持关键字匹配。':'AI 答过的题自动落盘，下次直接命中，避免重复付费请求。';
+    const addRow=tab==='manual'?`<div class="row" style="gap:8px;margin:12px 0"><button class="btn primary" onclick="showAddManual()">＋ 新增题目</button><input id="mqT" placeholder="题目（完整或关键字，回车快速添加）" style="flex:2;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><input id="mqA" placeholder="答案（多选：A,B,D）" style="flex:1;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><button class="btn" onclick="saveManual()">快速添加</button></div>`:'';
+    $('bankContent').innerHTML=`<div class="desc small muted" style="margin-bottom:10px">${desc}</div>${addRow}
+      <div class="row" style="gap:8px;margin-bottom:10px"><input id="bkQ" placeholder="搜索题干/答案" style="flex:1;padding:7px" oninput="renderBankMap()"><span class="small muted" id="bkN"></span></div><div id="bkList"></div>`;
+    renderBankMap(tab==='manual');
+  }
+}
+// 全部搜索：跨三个题库查找，结果标注来源，点击可跳到对应库编辑。
+function renderAllBank(){
+  const q=($('bkQ')?.value||'').toLowerCase().trim();
+  const B=window._ALL_BANKS||{cache:[],manual:{},ai:{}};
+  const out=[];
+  const hit=(text)=>!q||String(text||'').toLowerCase().includes(q);
+  // 题库缓存
+  (B.cache||[]).forEach(r=>{ if(hit(r.title)||hit(r.answer)) out.push({lib:'cache',libName:'题库缓存',title:r.title,answer:r.answer,qtype:r.qtype,account:r.account}); });
+  // 手动题库
+  Object.keys(B.manual||{}).forEach(k=>{ if(hit(k)||hit(B.manual[k])) out.push({lib:'manual',libName:'手动题库',title:k,answer:B.manual[k]}); });
+  // AI 题库
+  Object.keys(B.ai||{}).forEach(k=>{ if(hit(k)||hit(B.ai[k])) out.push({lib:'ai',libName:'AI 题库',title:k,answer:B.ai[k]}); });
+  if($('bkN'))$('bkN').textContent=`${out.length} 条`+(q?`（缓存${out.filter(r=>r.lib==='cache').length} / 手动${out.filter(r=>r.lib==='manual').length} / AI${out.filter(r=>r.lib==='ai').length}）`:'');
+  const el=$('bkList'); if(!el)return;
+  const libTag={cache:'',manual:'ok',ai:'warn'};
+  el.innerHTML=out.length?`<table class="bankTable"><thead><tr><th>题库</th><th>题干</th><th>答案</th><th>题型</th><th></th></tr></thead><tbody>${out.map(r=>`<tr><td><span class="tag ${libTag[r.lib]||''}">${esc(r.libName)}</span></td><td>${esc(r.title)}</td><td>${esc(r.answer)}</td><td class="small muted">${esc(r.qtype||'')}${esc(r.account?' · '+r.account:'')}</td><td><button class="btn sm" onclick="jumpToBankEdit('${r.lib}',${js(r.title)},${js(r.answer)})">编辑</button></td></tr>`).join('')}</tbody></table>`:`<div class="empty">${q?'三个题库中都没有找到':'输入关键字跨三个题库搜索'}</div>`;
+}
+// 从全部搜索跳到对应题库并定位该条（切 tab 后填入搜索框）。
+function jumpToBankEdit(lib,title,answer){
+  const tabMap={cache:'cache',manual:'manual',ai:'ai'};
+  window._bankTab=tabMap[lib]||'cache';
+  window._jumpQuery=title;
+  pageBanks().then(()=>{ const q=$('bkQ'); if(q){ q.value=title; q.dispatchEvent(new Event('input')); } });
+}
+function renderBankTable(){
+  const q=($('bkQ')?.value||'').toLowerCase();
+  const rows=(window._BANK||[]).filter(r=>(r.title||'').toLowerCase().includes(q)||(r.answer||'').toLowerCase().includes(q));
+  if($('bkN'))$('bkN').textContent=`${rows.length} 条`;
+  const el=$('bkList'); if(!el)return;
+  el.innerHTML=rows.length?`<table class="bankTable"><thead><tr><th>题干</th><th>答案</th><th>题型</th><th>来源</th><th></th></tr></thead><tbody>${rows.map(r=>{const oi=window._BANK.indexOf(r);return `<tr><td>${esc(r.title)}</td><td>${esc(r.answer)}</td><td><span class="tag">${esc(r.qtype||'—')}</span></td><td class="small muted">${esc(r.account)}</td><td><button class="btn sm" onclick="editCacheBank(${oi})">改</button> <button class="btn sm danger" onclick="delCacheBank(${oi})">删</button></td></tr>`}).join('')}</tbody></table>`:'<div class="empty">暂无缓存</div>';
+}
+function renderBankMap(editable){
+  const q=($('bkQ')?.value||'').toLowerCase(); const m=window._BANK_MAP||{};
+  const ks=Object.keys(m).filter(k=>k.toLowerCase().includes(q)||String(m[k]).toLowerCase().includes(q));
+  if($('bkN'))$('bkN').textContent=`${ks.length} 条`;
+  const el=$('bkList'); if(!el)return;
+  const isAI=window._bankTab==='ai';
+  el.innerHTML=ks.length?ks.map(k=>`<div class="row spread" style="padding:7px 0;border-bottom:1px solid var(--stroke)"><div style="flex:1;min-width:0"><div style="word-break:break-all">${esc(k)}</div><div class="small muted">→ ${esc(m[k])}</div></div><div class="row" style="gap:6px"><button class="btn sm" onclick="editMapBank(${js(k)})">改</button><button class="btn sm danger" onclick="delMapBank(${js(k)})">删</button></div></div>`).join(''):'<div class="empty">暂无条目</div>';
+}
+// 题库缓存（cache）编辑/删除：source 来自 ScanBankCache 的相对路径。
+function editCacheBank(i){
+  const r=(window._BANK||[])[i]; if(!r)return;
+  const key=(r.qtype?r.qtype+'|':'')+r.title;
+  showInfoModal('编辑题库', `<div class="small muted" style="margin-bottom:8px">来源：${esc(r.source||'')}</div>
+    <label class="small">题干（key）</label><input id="ebKey" value="${esc(key)}" style="width:100%;margin-bottom:8px">
+    <label class="small">答案</label><input id="ebAns" value="${esc(r.answer)}" style="width:100%">
+    ${ANSWER_FORMAT_HELP}
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" onclick="doEditCacheBank(${js(r.source||'')},${js(key)})">保存</button></div>`);
+}
+async function doEditCacheBank(source,oldKey){
+  const newKey=$('ebKey')?.value.trim()||oldKey, answer=$('ebAns')?.value.trim()||'';
+  const d=await post('/api/bank/edit',{source,oldKey,newKey,answer});
+  if(d.ok){closeInfoModal();toast('已保存');pageBanks();}else toast('失败：'+(d.message||''));
+}
+async function delCacheBank(i){
+  const r=(window._BANK||[])[i]; if(!r)return;
+  if(!confirm('删除这条题库？\n'+r.title))return;
+  const key=(r.qtype?r.qtype+'|':'')+r.title;
+  const d=await post('/api/bank/delete',{source:r.source||'',key});
+  if(d.ok){toast('已删除');pageBanks();}else toast('失败：'+(d.message||''));
+}
+// 手动/AI 题库编辑/删除。
+function editMapBank(k){
+  const v=(window._BANK_MAP||{})[k]||'';
+  showInfoModal('编辑条目', `<label class="small">题干（key）</label><input id="mbKey" value="${esc(k)}" style="width:100%;margin-bottom:8px">
+    <label class="small">答案</label><input id="mbAns" value="${esc(v)}" style="width:100%">
+    ${ANSWER_FORMAT_HELP}
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" onclick="doEditMapBank(${js(k)})">保存</button></div>`);
+}
+async function doEditMapBank(oldKey){
+  const newKey=$('mbKey')?.value.trim()||oldKey, answer=$('mbAns')?.value.trim()||'';
+  let d;
+  if(window._bankTab==='ai') d=await post('/api/ai-bank/edit',{oldKey,newKey,answer});
+  else d=await post('/api/manual-answers/save',{title:newKey,answer});
+  // 手动题库改名时删掉旧 key
+  if(d.ok && window._bankTab!=='ai' && newKey!==oldKey) await post('/api/manual-answers/save',{title:oldKey,answer:''});
+  if(d.ok){closeInfoModal();toast('已保存');pageBanks();}else toast('失败：'+(d.message||''));
+}
+async function delMapBank(k){
+  if(!confirm('删除这条？\n'+k))return;
+  let d;
+  if(window._bankTab==='ai') d=await post('/api/ai-bank/delete',{key:k});
+  else d=await post('/api/manual-answers/save',{title:k,answer:''});
+  if(d.ok){toast('已删除');pageBanks();}else toast('失败：'+(d.message||''));
+}
+function showAddManual(){
+  showInfoModal('新增手动题库', `<div class="small muted" style="line-height:1.6;margin-bottom:10px">题干支持关键字匹配。答案按格式样例填写，提交时自动归一。</div>
+    <label class="small">题目 / 关键字</label><input id="amQ" style="width:100%;margin-bottom:8px" placeholder="如：马克思主义的三个组成部分">
+    <label class="small">答案</label><input id="amA" style="width:100%" placeholder="如：马克思主义哲学，政治经济学，科学社会主义">
+    ${ANSWER_FORMAT_HELP}
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" onclick="doAddManual()">保存</button></div>`);
+}
+async function doAddManual(){
+  const t=($('amQ')?.value||'').trim(), a=($('amA')?.value||'').trim();
+  if(!t){toast('请填题目');return;}
+  if(!a){toast('请填答案');return;}
+  const d=await post('/api/manual-answers/save',{title:t,answer:a});
+  if(d.ok){closeInfoModal();toast('已添加');pageBanks();}else toast('失败');
+}
+async function saveManual(){ const t=$('mqT').value.trim(),a=$('mqA').value.trim(); if(!t){toast('请填题目');return;} if(!a){toast('请填答案');return;} await post('/api/manual-answers/save',{title:t,answer:a}); pageBanks(); }
 
 /* ---------- 主题 ---------- */
 function initTheme(){ const t=localStorage.getItem('ch-theme')||'dark'; document.documentElement.dataset.theme=t; }
