@@ -207,11 +207,13 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 	cb(row.Name, 0, fmt.Sprintf("待刷 %d 个资源", len(pending)))
 	s.debug("info", fmt.Sprintf("%s：AI 智课 %d 个资源，待刷 %d", row.Name, len(leaves), len(pending)))
 	done := 0
+	failed := 0
 	for i, n := range pending {
 		rid := core.JStr(n, "id")
 		det, err := s.polymasDetail(cid, folder, rid, term)
 		if err != nil {
 			s.debug("warn", rid+"："+err.Error())
+			failed++ // StudyFlow：资源失败不吞，最后汇总报错
 			continue
 		}
 		total := core.JNum(det, "duration", 0)
@@ -235,6 +237,7 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 		if gap < 50*time.Millisecond {
 			gap = 50 * time.Millisecond // 防止过高倍速导致请求过密
 		}
+		resourceFailed := false
 		for t := start; t < total; t += step {
 			wEnd := total
 			if t+step < total {
@@ -242,14 +245,34 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 			}
 			if _, err := s.polymasReport(cid, rid, t, wEnd); err != nil {
 				s.debug("warn", rid+" 上报："+err.Error())
+				resourceFailed = true // StudyFlow：上报失败即硬失败，不假报完成
+				break
 			}
-			time.Sleep(gap)
+			if wEnd < total { // 最后一次上报后不多睡（StudyFlow）
+				time.Sleep(gap)
+			}
+		}
+		if resourceFailed {
+			failed++
+			continue
 		}
 		done++
 		cb(row.Name, float64(i+1)*100/float64(maxInt(1, len(pending))),
 			fmt.Sprintf("%s 完成 %d/%d", rid, done, len(pending)))
 	}
-	cb(row.Name, 100, fmt.Sprintf("AI 智课刷完 %d/%d", done, len(pending)))
+	// StudyFlow 可靠性：服务端进度读回确认，不靠"上报没报错"就判完成。
+	confirmedTotal, confirmedDone := 0, 0
+	if confirmTotal, confirmDone, err := s.statPolymas(row); err == nil {
+		confirmedTotal, confirmedDone = confirmTotal, confirmDone
+	} else {
+		s.debug("warn", row.Name+" 完成读回失败："+err.Error())
+	}
+	if failed > 0 || (confirmedTotal > 0 && confirmedDone < confirmedTotal) {
+		s.emit("brush", "warn", fmt.Sprintf("%s：%d 个资源上报失败，读回 %d/%d 完成（ZHS_AI_RESOURCE_UNCONFIRMED）",
+			row.Name, failed, confirmedDone, confirmedTotal))
+		return fmt.Errorf("%s：AI 智课 %d 个资源未确认完成（读回 %d/%d）", row.Name, failed, confirmedDone, confirmedTotal)
+	}
+	cb(row.Name, 100, fmt.Sprintf("AI 智课刷完 %d/%d（服务端确认 %d/%d）", done, len(pending), confirmedDone, confirmedTotal))
 	return nil
 }
 

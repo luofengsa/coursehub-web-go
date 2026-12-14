@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestBankCacheInvalidation 验证题库文件被外部修改后，进程内缓存自动失效。
@@ -20,8 +21,10 @@ func TestBankCacheInvalidation(t *testing.T) {
 	if got := b.cache[key]; got != "答案A" {
 		t.Fatalf("初次加载 = %q", got)
 	}
-	// 外部修改文件为答案B
+	// 外部修改文件为答案B；显式设置一个不同的 mtime，避免文件系统时间精度导致偶发误判。
 	os.WriteFile(path, []byte(`{"`+key+`":"答案B"}`), 0644)
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(path, future, future)
 	if !b.stale() {
 		t.Fatal("文件修改后应判定为 stale")
 	}
