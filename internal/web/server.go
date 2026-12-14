@@ -817,6 +817,10 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		for _, k := range core.JArr(d["keys"]) {
 			keys = append(keys, str(k))
 		}
+		// 没有指定任何作业就不静默成功（计划任务曾因此空跑显示"完成"）。
+		if len(keys) == 0 && len(core.JArr(d["items"])) == 0 {
+			return fmt.Errorf("没有可做的作业：请在计划任务中选择具体课程/作业，或该账号当前没有待做作业")
+		}
 		items := []core.HomeworkItem{}
 		for _, raw := range core.JArr(d["items"]) {
 			m := core.JObj(raw)

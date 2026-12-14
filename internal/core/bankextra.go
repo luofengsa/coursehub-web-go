@@ -231,6 +231,8 @@ func AccountBankPath(root, slug string) string {
 // ExportBank 导出全部题库缓存（各档案 + 共享），合并为一个 map（题型|题干 → 答案）。
 // 同一 key 取先遇到的非空答案。
 func ExportBank(root string, profiles *Profiles) map[string]string {
+	bankFileMu.Lock()
+	defer bankFileMu.Unlock()
 	merged := map[string]string{}
 	paths := []string{SharedBankPath(root)}
 	for _, p := range profiles.List() {
@@ -254,8 +256,10 @@ func ExportBank(root string, profiles *Profiles) map[string]string {
 // ImportBank 把题库 map 导入目标（"shared"=共享，或某个档案 slug），返回写入条数。
 // 与现有缓存合并（新答案覆盖旧答案）。
 func ImportBank(root, target string, data map[string]string) (int, error) {
+	bankFileMu.Lock()
+	defer bankFileMu.Unlock()
 	var path string
-	if target == "" || target == "shared" {
+	if target == "" || target == "shared" || !ValidSlug(target) {
 		path = SharedBankPath(root)
 	} else {
 		path = AccountBankPath(root, target)
@@ -293,6 +297,8 @@ func ImportBank(root, target string, data map[string]string) (int, error) {
 // BankEdit 编辑题库中的一条：按 source 文件定位，oldKey→newKey，更新答案。
 // source 为相对 root 的路径（ScanBankCache 输出的 source），空则默认共享题库。
 func BankEdit(root, source, oldKey, newKey, answer string) error {
+	bankFileMu.Lock()
+	defer bankFileMu.Unlock()
 	path := bankPathFromSource(root, source)
 	cur := map[string]string{}
 	if raw, err := os.ReadFile(path); err == nil {
@@ -316,6 +322,8 @@ func BankEdit(root, source, oldKey, newKey, answer string) error {
 
 // BankDelete 从题库删除一条。
 func BankDelete(root, source, key string) error {
+	bankFileMu.Lock()
+	defer bankFileMu.Unlock()
 	path := bankPathFromSource(root, source)
 	cur := map[string]string{}
 	if raw, err := os.ReadFile(path); err == nil {
@@ -330,16 +338,23 @@ func BankDelete(root, source, key string) error {
 	return writeBankMap(path, cur)
 }
 
+// bankFileMu 串行化题库文件的读-改-写，避免并发编辑丢更新。
+var bankFileMu sync.Mutex
+
+// bankPathFromSource 把前端传来的 source 解析为题库文件路径。
+// 严格白名单：只接受 shared 或 profiles/<合法slug>/state/question-bank.json，
+// 彻底杜绝 UNC(\\server\share)、目录穿越、绝对路径写外部文件。
 func bankPathFromSource(root, source string) string {
-	if source == "" || source == "shared" {
+	if source == "" || source == "shared" || filepath.Clean(source) == filepath.Clean("shared/question-bank.json") {
 		return SharedBankPath(root)
 	}
-	// source 是相对 root 的路径；防目录穿越
-	clean := filepath.Clean(source)
-	if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-		return SharedBankPath(root)
+	clean := filepath.ToSlash(filepath.Clean(source))
+	parts := strings.Split(clean, "/")
+	// 期望形如 profiles/<slug>/state/question-bank.json
+	if len(parts) == 4 && parts[0] == "profiles" && parts[2] == "state" && parts[3] == "question-bank.json" && ValidSlug(parts[1]) {
+		return filepath.Join(root, "profiles", parts[1], "state", "question-bank.json")
 	}
-	return filepath.Join(root, clean)
+	return SharedBankPath(root) // 非法 source 一律回退共享库，绝不写外部路径
 }
 func writeBankMap(path string, m map[string]string) error {
 	toAny := map[string]interface{}{}

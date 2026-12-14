@@ -307,6 +307,37 @@ func (s *Server) Wire() {
 				name = "计划任务"
 			}
 			acc := core.JStr(payload, "account")
+			plat := core.JStr(payload, "platform")
+			courseKey := core.JStr(payload, "courseKey")
+			// 计划表单只存 courseKey/courseName，而 runTask 用 keys/items。
+			// 这里补齐，避免刷课刷全部、做作业空跑。
+			switch action {
+			case "brush":
+				if len(core.JArr(payload["keys"])) == 0 && courseKey != "" {
+					payload["keys"] = []interface{}{courseKey}
+				}
+			case "doHomework":
+				if len(core.JArr(payload["keys"])) == 0 && s.HomeworkFn != nil {
+					// 现场扫该账号作业，按所选课程过滤；扫不到匹配则保持空 keys（runTask 会明确报"未找到"而非静默成功）。
+					all := s.HomeworkFn(plat, acc)
+					matched := []core.HomeworkItem{}
+					for _, hw := range all {
+						if courseKey == "" || hw.Extra["courseId"] == courseKey || hw.Extra["courseKey"] == courseKey ||
+							(core.JStr(payload, "courseName") != "" && strings.Contains(hw.Course, core.JStr(payload, "courseName"))) {
+							matched = append(matched, hw)
+						}
+					}
+					keys := make([]interface{}, 0, len(matched))
+					items := make([]interface{}, 0, len(matched))
+					for _, hw := range matched {
+						keys = append(keys, hw.Key)
+						items = append(items, core.M("key", hw.Key, "name", hw.Name, "course", hw.Course,
+							"state", hw.State, "platform", hw.Platform, "extra", hw.Extra))
+					}
+					payload["keys"] = keys
+					payload["items"] = items
+				}
+			}
 			t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
 				return s.runTask(t, action, payload, cb)
 			})
