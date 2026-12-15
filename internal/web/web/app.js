@@ -434,10 +434,9 @@ async function pageCourses(){
   renderCourseBody();
 }
 function renderCourseBody(){
-  const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','0'), undone=getFilter('cUndone','0');
+  const plat=getFilter('cPlat','all'), undone=getFilter('cUndone','0');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
-    <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''} onchange="saveFilter('cDeep',this.checked?'1':'0')"> 含章节进度</label>
     <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
     <button class="btn primary" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn" id="cLoadBtn" onclick="loadCourses(true)">读缓存</button>
@@ -452,13 +451,14 @@ async function loadCourses(cached){
   const seq=++_courseLoadSeq;
   const btn=cached?$('cLoadBtn'):$('cRescanBtn');
   if(btn){btn.disabled=true;btn.textContent=cached?'读取中…':'扫描中…';}
-  const platEl=$('cPlat'), deepEl=$('cDeep');
-  if(!platEl||!deepEl) return; // DOM 还没就绪，忽略
-  const plat=platEl.value, deep=deepEl.checked?1:0;
+  const platEl=$('cPlat');
+  if(!platEl) return; // DOM 还没就绪，忽略
+  const plat=platEl.value;
   const list=$('cList'); if(!list) return;
   list.innerHTML=`<div class="empty">${cached?'读取缓存中…':'正在重新扫描课程（可能较慢）…'}</div>`;
   const acc=pageAcc('courses');
-  let url=`/api/courses?platform=${plat}&deep=${deep}`+(cached?'&cached=1':'');
+  // 默认始终带章节进度（deep=1），无需用户勾选。
+  let url=`/api/courses?platform=${plat}&deep=1`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   let d;
   try{ d=await api(url); }catch(e){ if(seq!==_courseLoadSeq)return; list.innerHTML=`<div class="empty">加载失败：${esc(e.message||'网络错误')}</div>`; return; }
