@@ -468,7 +468,10 @@ async function loadCourses(cached){
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
-function brushable(r){ return r.total>0 && r.done<r.total; }
+// 可勾选刷课：除"明确全部完成"(total>0 且 done>=total)外都可选。
+// 新部署/未加载章节进度时 total=0，课程仍应可勾选（刷课本来就是去扫视频），
+// 之前 total>0 才给勾选导致别人部署后看不到勾选框。
+function brushable(r){ return !(Number(r.total)>0 && Number(r.done)>=Number(r.total)); }
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
   // 「只看未完成」只显示确有未完成任务点的课（total>0 且 done<total）；
@@ -476,7 +479,12 @@ function renderCoursesLocal(){
   const rows=undone ? COURSE_ROWS.filter(brushable) : COURSE_ROWS;
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
   const batchBtn=`<button class="btn primary" style="margin-bottom:12px" onclick="queueBrushBatch()">批量刷课（勾选的课程）</button>`;
-  if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程</div>'+batchBtn; return; }
+  if(!rows.length){
+    const hint=COURSE_ROWS.length===0
+      ? '<div class="empty">还没有课程缓存。请先点「重新扫描」拉取课程，之后即可勾选刷课。</div>'
+      : '<div class="empty">没有符合条件的课程（当前筛选下）</div>';
+    $('cList').innerHTML=hint+batchBtn; return;
+  }
   const allAccounts=pageAcc('courses')==='';
   // 每项带 COURSE_ROWS 索引，全部账号下不同账号同 key 也不串位。
   const indexed=rows.map(r=>({r,idx:COURSE_ROWS.indexOf(r)}));
