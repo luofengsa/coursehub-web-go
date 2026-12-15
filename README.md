@@ -1,4 +1,7 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # CourseHub Web · 刷课中枢（Go 单文件版）
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![DCO](https://img.shields.io/badge/contributions-DCO--1.1-brightgreen.svg)](DCO)
 
 一个**本机运行**的多平台刷课/Web 管控中枢。Go 编写，编译后是**单个 exe**，启动后自动打开 `http://localhost:8090` 的前端页面，数据全部落在本机 `profiles/` 目录，无需数据库。
 
@@ -102,3 +105,11 @@ $env:CX_BRUSH_COURSE="4"; $env:CX_BRUSH_LIMIT="1"; go test ./internal/platform/ 
 ## 说明
 
 本项目为本地个人工具，仅发布源码；学习通/智慧树/智慧职教协议实现细节均内嵌在 `internal/platform/` 代码与注释中。
+
+## 开源许可
+
+本项目采用 [Apache License 2.0](LICENSE) 授权。版权归 luofengsa 及 CourseHub 贡献者所有，详见 [NOTICE](NOTICE)、[贡献者名单](.github/CONTRIBUTORS.md) 与 [贡献者权益与版权链](CONTRIBUTOR_RIGHTS.md)。项目源代码文件带有 `SPDX-License-Identifier: Apache-2.0` 头。
+
+## 贡献
+
+欢迎提交问题和拉取请求。提交前请阅读 [贡献指南](.github/CONTRIBUTING.md) 与 [DCO 1.1](DCO)：使用 `git commit -s` 为每个提交添加 `Signed-off-by`，本项目不要求 CLA。贡献者保留自己贡献的版权，并按 Apache-2.0 授权；权利记录与传承见 [贡献者权益与版权链](CONTRIBUTOR_RIGHTS.md)。

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luofengsa and contributors
+// SPDX-License-Identifier: Apache-2.0
+
 /* CourseHub Web SPA — 零依赖原生 JS */
 const API = '';
 let current = 'dashboard';

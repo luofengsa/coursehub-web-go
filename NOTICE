@@ -1,0 +1,16 @@
+CourseHub Web Go
+Copyright 2026 luofengsa and contributors
+https://github.com/luofengsa/coursehub-web-go
+
+本项目依据 Apache License, Version 2.0 授权；完整条款见 LICENSE。
+
+第三方说明
+本仓库分发的源代码依赖 Go 标准库，未随附第三方源代码或第三方运行时依赖。
+Go 标准库、可选的外部服务及各平台协议由各自权利人提供，适用其自己的许可。
+README 中提及的其他实现仅作为协议行为参考，其源代码未随本仓库分发。
+后续如引入第三方代码、数据或资源，须在提交与 NOTICE 中保留原版权、许可证及修改声明。
+
+贡献者与版权
+版权归 luofengsa、各贡献者及原权利人所有。贡献按 Apache License 2.0 与
+Developer Certificate of Origin 1.1（DCO）接收；详见 CONTRIBUTOR_RIGHTS.md、
+DCO 与 .github/CONTRIBUTORS.md。

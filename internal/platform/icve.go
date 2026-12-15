@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luofengsa and contributors
+// SPDX-License-Identifier: Apache-2.0
+
 package platform
 
 // icve.go —— 智慧职教（icve）协议 Go 移植版。
