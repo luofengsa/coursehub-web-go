@@ -23,7 +23,7 @@ const PAGES = [
   ['proxies','代理池','⇢','代理节点与健康检查'],
   ['schedules','计划任务','◷','定时与周期任务'],
   ['activity','任务动态','◈','所有账号的刷课与作业动态'],
-  // TODO(桌面端): 验证码人工处理页（带账号 cookie 打开验证窗口）留到单桌面端实现，Go Web 暂不做。
+  ['captchas','验证码','⚑','遇验证码暂停的任务，确认已过后继续'],
   ['settings','设置','⚙','答题来源与刷课参数'],
   ['banks','题库','▦','题库缓存 / 手动题库 / AI 题库 三合一'],
   ['logs','日志','≡','运行记录'],
@@ -98,9 +98,11 @@ function updateFabCount(){
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,settings:pageSettings,banks:pageBanks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
-}); }
+});
+  api('/api/captchas').then(d=>updateCapBadge(d.pending||0)).catch(()=>{});
+}
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
   let sel=bar.querySelector('#accSel');
   const opts=accountOptions(true);
@@ -787,13 +789,57 @@ async function renderActivity(){
   if(q) rows=rows.filter(r=>String(r.message||'').toLowerCase().includes(q)||String(r.account||'').toLowerCase().includes(q));
   const lvTag=v=>`<span class="tag ${v==='ok'?'ok':v==='warn'?'warn':v==='err'?'err':''}">${esc(LEVEL_META[v]||v||'')}</span>`;
   el.innerHTML=rows.length?rows.map(r=>`<div style="padding:9px 0;border-bottom:1px solid var(--stroke)">
-    <div class="row" style="gap:8px;flex-wrap:wrap">${lvTag(r.level)}<span class="tag">${esc(TAG_META[r.tag]||r.tag||'')}</span><span>${esc(r.message)}</span>${/滑块|验证码/.test(r.message||'')?`<button class="btn sm" onclick="go('platforms')">去验证</button>`:''}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">${lvTag(r.level)}<span class="tag">${esc(TAG_META[r.tag]||r.tag||'')}</span><span>${esc(r.message)}</span>${/滑块|验证码/.test(r.message||'')?`<button class="btn sm" onclick="go('captchas')">去验证</button>`:''}</div>
     <div class="small muted" style="margin-top:3px">${esc(r.account||'')} ${esc(r.platform?platLabel(r.platform):'')} · ${new Date(r.time).toLocaleString()}</div></div>`).join(''):'<div class="empty">暂无动态，刷课/做作业后会记录</div>';
 }
 async function clearActivity(){
   if(!confirm('清除所有任务动态记录？（不影响账号、题库等数据）')) return;
   await post('/api/logs/clear',{scope:'activity'});
   toast('已清除任务动态'); renderActivity();
+}
+
+/* ---------- 验证码：遇验证码暂停的任务，确认已过后继续 ---------- */
+async function pageCaptchas(){
+  $('content').innerHTML=`<div class="card">
+    <div class="row spread" style="margin-bottom:12px"><div><h3 style="margin:0">⚑ 待处理验证码</h3>
+      <div class="desc small muted" style="margin-top:4px">刷课/作业遇到滑块或风控时，任务会停在这里。点「打开验证页」用对应账号在官方页面手动过验证，完成后点「确认已过并继续任务」，原任务会从断点继续。</div></div>
+      <div class="row" style="gap:6px"><button class="btn sm" onclick="renderCaptchas()">↻ 刷新</button><button class="btn sm" onclick="clearResolvedCaptchas()">清除已处理</button></div></div>
+    <div id="capList"><div class="empty">加载中…</div></div></div>`;
+  renderCaptchas();
+}
+async function renderCaptchas(){
+  const el=$('capList'); if(!el)return;
+  const d=await api('/api/captchas'); const items=d.items||[];
+  updateCapBadge(d.pending||0);
+  if(!items.length){ el.innerHTML='<div class="empty">暂无验证码事件。刷课/作业触发风控时会出现在这里。</div>'; return; }
+  const accName=a=>esc((ACCOUNTS.find(x=>x.slug===a)||{}).name||a||'未知账号');
+  el.innerHTML=items.map(it=>`<div class="card" style="margin-bottom:12px;border-left:3px solid ${it.resolved?'var(--ok)':'var(--err)'}">
+    <div class="row spread" style="gap:8px;flex-wrap:wrap">
+      <div><span class="tag ${it.resolved?'ok':'err'}">${it.resolved?'✓ 已处理':'! 待处理'}</span> <b>${accName(it.account)}</b> <span class="tag">${esc(platLabel(it.platform))}</span> <span class="tag">${esc(it.action||'')}</span></div>
+      <span class="small muted">${new Date(it.time).toLocaleString()}${it.taskName?' · '+esc(it.taskName):''}</span></div>
+    <div class="small" style="margin:8px 0;word-break:break-all">${esc(it.message)}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button>
+      ${it.resolved?'':`<button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>`}
+    </div></div>`).join('');
+}
+async function confirmCaptcha(id){
+  if(!confirm('确认已在官方页面完成验证码？确认后原任务会继续运行。')) return;
+  const d=await post('/api/captcha/confirm',{id});
+  if(d.ok){ toast('已确认，任务 '+d.task_id+' 继续运行'); renderCaptchas(); go('tasks'); }
+  else toast('操作失败：'+(d.message||''));
+}
+async function clearResolvedCaptchas(){
+  const d=await post('/api/captcha/clear-resolved',{});
+  toast('已清除 '+(d.count||0)+' 条'); renderCaptchas();
+}
+// 侧栏角标：待处理验证码数。
+function updateCapBadge(n){
+  const navBtn=[...document.querySelectorAll('#nav button')].find(b=>(b.getAttribute('onclick')||'').includes('captchas'));
+  if(!navBtn) return;
+  let b=document.getElementById('capBadge');
+  if(n>0){ if(!b){ b=document.createElement('span'); b.id='capBadge'; b.className='nav-badge'; navBtn.appendChild(b); } b.textContent=n; b.style.display='grid'; }
+  else if(b){ b.style.display='none'; }
 }
 
 /* ---------- 设置（答题来源） ---------- */

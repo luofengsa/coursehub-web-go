@@ -51,6 +51,7 @@ type Server struct {
 	scheduler    *module.Scheduler
 	logStore     *module.LogStore
 	cacheStore   *module.CacheStore
+	captchaStore *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
 	loginScanner *module.LoginScanner
 
 	// 平台函数（由 main 注入，避免包循环依赖）
@@ -79,6 +80,7 @@ func NewServer(root string) *Server {
 	s.proxyPool = module.NewProxyPool(filepath.Join(dataDir, "proxies.json"))
 	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
 	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
+	s.captchaStore = core.NewCaptchaStore(root)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
 	return s
 }
@@ -205,6 +207,15 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/bank-cache":
 			items := core.ScanBankCache(s.root, s.profiles)
 			out = core.M("ok", true, "count", len(items), "items", items)
+		case "/api/captchas":
+			items := s.captchaStore.List()
+			pending := 0
+			for _, it := range items {
+				if !it.Resolved {
+					pending++
+				}
+			}
+			out = core.M("ok", true, "count", len(items), "pending", pending, "items", items)
 		case "/api/bank/export":
 			bank := core.ExportBank(s.root, s.profiles)
 			out = core.M("ok", true, "count", len(bank), "bank", bank)
@@ -463,28 +474,37 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			out = core.M("ok", ok)
 		case "/api/tasks/submit":
-			action := core.JStr(d, "action")
-			if action == "doHomework" {
-				if err := validateHomeworkSelection(d); err != nil {
-					out = core.M("error", err.Error())
-					status = http.StatusBadRequest
-					break
-				}
+			tid, err := s.submitTask(core.JStr(d, "name"), d)
+			if err != nil {
+				out = core.M("error", err.Error())
+				status = http.StatusBadRequest
+			} else {
+				out = core.M("ok", true, "task_id", tid)
 			}
-			name := core.JStr(d, "name")
-			acc := core.JStr(d, "account")
-			// 智慧树同账号禁止并发刷课：协议实测 -j2 会持续 -10 并在 4 分钟内触发 -12 验证码。
-			if action == "brush" && core.JStr(d, "platform") == "zhs" && s.zhsBrushBusy(acc) {
-				out = core.M("error", "该账号已有智慧树刷课任务在运行；智慧树同账号并发会触发风控，请等当前任务结束后再提交")
-				status = http.StatusConflict
+		case "/api/captcha/confirm":
+			// 用户确认已手动过验证码：标记该条已处理，并用原任务 payload 重新入队继续。
+			id := core.JStr(d, "id")
+			item, ok := s.captchaStore.Resolve(id)
+			if !ok {
+				out = core.M("ok", false, "message", "验证码记录不存在或已处理")
 				break
 			}
-			t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
-				return s.runTask(t, action, d, cb)
-			})
-			// 保存提交参数：服务重启后据此重建任务执行体续跑。
-			t.SetPayload(d)
-			out = core.M("ok", true, "task_id", t.ID)
+			payload := item.Payload
+			if payload == nil {
+				out = core.M("ok", false, "message", "该验证码没有可续跑的任务参数")
+				break
+			}
+			name := item.TaskName
+			tid, err := s.submitTask(name, payload)
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error())
+			} else {
+				s.log("info", "验证码已确认，任务 "+tid+" 继续运行")
+				out = core.M("ok", true, "task_id", tid)
+			}
+		case "/api/captcha/clear-resolved":
+			n := s.captchaStore.ClearResolved()
+			out = core.M("ok", true, "count", n)
 		case "/api/tasks/cancel":
 			out = core.M("ok", s.queue.Cancel(core.JStr(d, "id")))
 		case "/api/tasks/clear":
@@ -799,8 +819,13 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 					failed = append(failed, row.Name+"："+err.Error())
 					mu.Unlock()
 					s.log("err", row.Name+" 刷课失败："+err.Error())
-					// 具体失败原因同步写到任务详情（浏览器任务面板可见），不只写服务控制台。
-					cb(row.Name, 100, "刷课失败："+err.Error())
+					// 验证码/风控失败 → 单独记录到验证码清单（带原任务 payload，供确认后继续）。
+					if s.captchaStore != nil && core.IsCaptchaError(err.Error()) {
+						s.captchaStore.Add(acc, plat, "brush", t.Name, row.Name+"："+err.Error(), t.Payload)
+						cb(row.Name, 100, "遇到验证码，已放入「验证码」页，处理后点确认继续")
+					} else {
+						cb(row.Name, 100, "刷课失败："+err.Error())
+					}
 				}
 			}(i, r)
 		}
@@ -844,9 +869,36 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		if s.DoHomeworkFn == nil {
 			return fmt.Errorf("作业未实现")
 		}
-		return s.DoHomeworkFn(acc, keys, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
+		herr := s.DoHomeworkFn(acc, keys, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
+		if herr != nil && s.captchaStore != nil && core.IsCaptchaError(herr.Error()) {
+			s.captchaStore.Add(acc, plat, action, t.Name, herr.Error(), t.Payload)
+		}
+		return herr
 	}
 	return fmt.Errorf("未知动作：%s", action)
+}
+
+// submitTask 统一的任务提交入口（校验 + 智慧树互斥 + 入队 + 保存 payload）。
+// 新提交与"验证码确认后继续任务"共用，保证续跑走完全相同的校验路径。
+func (s *Server) submitTask(name string, payload map[string]interface{}) (string, error) {
+	action := core.JStr(payload, "action")
+	if action == "doHomework" {
+		if err := validateHomeworkSelection(payload); err != nil {
+			return "", err
+		}
+	}
+	acc := core.JStr(payload, "account")
+	if action == "brush" && core.JStr(payload, "platform") == "zhs" && s.zhsBrushBusy(acc) {
+		return "", fmt.Errorf("该账号已有智慧树刷课任务在运行；请等当前任务结束后再继续")
+	}
+	if name == "" {
+		name = core.JStr(payload, "name")
+	}
+	t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
+		return s.runTask(t, action, payload, cb)
+	})
+	t.SetPayload(payload)
+	return t.ID, nil
 }
 
 // zhsBrushLock 返回某账号的智慧树刷课互斥锁（进程内令牌）。
