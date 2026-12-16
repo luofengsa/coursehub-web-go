@@ -1,106 +1,81 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# CourseHub Web · 刷课中枢（Go 单文件版）
+# CourseHub Web · 多平台刷课/作业中枢（Go 单文件版）
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![DCO](https://img.shields.io/badge/contributions-DCO--1.1-brightgreen.svg)](DCO)
 
-一个**本机运行**的多平台刷课/Web 管控中枢。Go 编写，编译后是**单个 exe**，启动后自动打开 `http://localhost:8090` 的前端页面，数据全部落在本机 `profiles/` 目录，无需数据库。
+一个本机运行的多平台刷课与作业自动化中枢。Go 编写，编译后是**单个 exe**（前端 `go:embed` 内嵌），双击即用，数据全部落在本机目录，无需数据库。
 
-支持平台：**智慧树（zhs）**、**智慧职教（icve）**、**学习通（chaoxing）**。
+支持平台：**智慧树 / 知到（zhs）**、**智慧职教（icve）**、**学习通 / 超星（chaoxing）**。
 
 ## 快速开始
 
 ```powershell
-# 开发态：直接跑
-go run .
-
-# 编译便携版（产物 coursehub-web.exe，放到任意目录即可运行）
-go build -o coursehub-web.exe .
-
-# 编译后双击 exe，或命令行启动
-.\coursehub-web.exe
+go run .                          # 开发态直接跑
+go build -o coursehub-web.exe .   # 编译单文件
+.\coursehub-web.exe               # 运行（或双击 exe）
 ```
 
-启动后：
+启动后浏览器打开 `http://localhost:8090`。数据根 = exe 所在目录（便携版解压即用）；也可用环境变量 `COURSEHUB_DATA` 指定数据目录（多实例隔离）。关闭控制台窗口即停止服务。
 
-- 服务地址：`http://localhost:8090`（仅监听 `127.0.0.1`，带 CSRF 防护）
-- 关闭控制台窗口即停止服务
-- 数据根 = **exe 所在目录**（便携版解压即用）
+需要局域网访问时，在「设置」里打开 `lan_mode` 并重启，服务监听 `0.0.0.0`，同网段设备可用 `http://<本机IP>:8090` 访问。
 
-## 功能
+## 主要功能
 
-- **账号档案**：多账号隔离（`profiles/<slug>/`），可创建/切换/删除，登录态独立
-- **登录**：账密登录（学习通 AES 加密）、二维码登录（智慧树 / 学习通）、智慧职教 token 导入
-- **课程列表**：三平台统一课程模型，可选深度统计（章节视频进度）
-- **刷课**：任务队列（并发 4）、进度回调、取消任务；学习通按 5 线程并发处理章节任务
-- **作业**：扫描/做作业/题库答题提交（智慧树 + 学习通课程作业 cxhw + 学习通章节检测 cx，均走完整取题→答题→提交链，含字体解码/validate/选项归一）
-- **日志**：滚动日志（最近 500 条）、游标增量拉取
-- **题库**：共享题库缓存 `question-bank.json`（enncy API + 本地缓存）
+- **账号档案**：多账号隔离（`profiles/<slug>/`），可创建/切换/删除，登录态独立；统一显示三平台登录状态
+- **登录**：智慧树扫码、学习通账密 + 二维码、智慧职教 token；登录态后台扫描
+- **课程**：三平台统一课程模型，默认带章节进度；勾选批量刷课；智慧树同账号刷课串行互斥（防风控）
+- **刷课**：并发任务队列（持久化 + 重启续跑）；可调倍速/并发/夜间暂停/定期休息；学习通章节任务点、智慧树视频、AI 智课、智慧职教
+- **作业**：扫描/提交作业；智慧树作业、学习通课程作业（cxhw）与章节检测（cx）；题库→手动题库→AI 题库→AI 实时的答题链；AI 多轮交叉验证（严格多数才采纳，平局弃答）；提交后回读对错、错题本
+- **题库**：三合一管理（题库缓存 / 手动题库 / AI 题库），跨库搜索、导入导出、编辑删除、答案格式提示
+- **验证码**：遇滑块/风控自动记录到「验证码」页，手动过验证后点「确认已过并继续任务」，原任务从断点续跑
+- **任务动态**：结构化日志（账号/平台/标签/级别），多条件筛选、关键词搜索、一键清除
+- **计划任务**：定时/周期任务（cron 表达式），刷课/做作业
+- **代理池 / 日志 / 设置**：代理节点健康检查、全量日志、配置项在线编辑
+
+## 配置
+
+首次运行会在数据根生成 `web-data/config.ini`（含真实密钥，**不入库**）。主要配置项：
+
+| 分组 | 项 | 说明 |
+|---|---|---|
+| `plats` | `zhs_speed` / `zhs_ai_speed` / `chaoxing_speed` / `icve_speed` | 各平台视频倍速 |
+| `plats` | `zhs_jobs` / `chaoxing_jobs` / `icve_jobs` | 并发数（智慧树同账号强制串行） |
+| `stealth` | `adaptive` / `rest_every` / `rest_seconds` / `night_off` / `night_from` / `night_to` | 防风控：自适应限速、定期休息、夜间暂停 |
+| `homework` | `enable` / `threshold` / `max_submit` / `require_all` | 作业提交策略 |
+| `question_bank` | `enabled` / `token` / `url` | 题库 API |
+| `ai_answer` | `enabled` / `endpoint` / `key` / `model` / `batch` / `verify_rounds` | AI 答题（OpenAI 兼容接口） |
+| `captcha` | `enabled` / `ocr_url` | 学习通验证码自动通关（本地 OCR 服务） |
+| `server` | `lan_mode` / `port` | 内网开放与端口（改后重启生效） |
 
 ## 目录结构
 
 ```
 coursehub-web-go/
-├── main.go                     # 入口：确定数据根、启动 Web、开浏览器
-├── go.mod                      # module coursehub，Go 1.23，零外部依赖
+├── main.go                       # 入口：数据根、启动 Web、开浏览器
 ├── internal/
-│   ├── core/                   # 无平台依赖的公共层
-│   │   ├── http.go             # 轻量 HTTP 客户端（cookie jar / UA / 重定向）
-│   │   ├── json.go             # JSON 解析 helpers（JObj/JArr/JStr/JNum/M）
-│   │   ├── profiles.go         # 账号档案、课程/作业数据模型、登录态文件判定
-│   │   ├── taskqueue.go        # 并发任务队列（submit/cancel/list/stats）
-│   │   └── taskqueue_test.go
-│   ├── platform/               # 各平台协议实现（重点：chaoxing.go）
-│   │   ├── chaoxing.go         # 学习通：登录/课程/刷课/作业/答题
-│   │   ├── aianswer.go         # AI 答题客户端（可选增强）
-│   │   ├── captcha.go          # 学习通验证码通关
-│   │   ├── coursehomework.go   # 学习通课程作业（mooc2/work/list）
-│   │   ├── fontdecode.go       # 学习通字体反混淆（TTF glyph → 映射）
-│   │   ├── live.go             # 学习通直播任务点
-│   │   ├── zhs.go / brush.go / homework.go / zhs_crypto.go  # 智慧树
-│   │   ├── icve.go             # 智慧职教
-│   │   ├── polymas.go / qrlogin.go
-│   │   ├── chaoxing_protocol_test.go   # 协议单元测试（含真实抓包向量）
-│   │   ├── chaoxing_live_test.go       # 真实账号刷课集成测试（环境变量门控，默认跳过）
-│   │   └── *_test.go
-│   └── web/                    # Web 层
-│       ├── server.go           # HTTP 路由 + CSRF + 任务执行
-│       ├── adapter.go          # 平台实现注入（Wire）
-│       ├── embed.go            # 前端静态资源 go:embed
-│       └── web/                # 前端 index.html / app.js
-├── profiles/<slug>/state/      # 运行时：cookie / token / 二维码（不入库）
-└── current.txt                 # 当前档案 slug
+│   ├── core/                     # 公共层：配置/HTTP/JSON/任务队列/账号/题库/防风控/验证码
+│   ├── platform/                 # 三平台协议：课程/刷课/作业/答题/登录/AI智课
+│   └── web/
+│       ├── server.go             # API 路由 + CSRF + 任务执行
+│       ├── adapter.go            # 平台实现注入
+│       ├── module/               # 代理池/计划任务/日志/缓存/登录态扫描
+│       ├── embed.go              # 前端 go:embed
+│       └── web/                  # 前端 index.html / app.js
+├── profiles/<slug>/state/        # 运行时：cookie / token / 二维码（不入库）
+├── web-data/                     # 运行时：config.ini / 任务/日志/题库/错题本（不入库）
+└── shared/                       # 共享题库缓存（不入库）
 ```
-
-## 前端
-
-前端是内嵌的单页（`internal/web/web/`），`go:embed` 打包进 exe，改前端后需重新 `go build`。
 
 ## 构建与测试
 
 ```powershell
 go build ./...
-go test ./...          # 常规测试（真实刷课测试默认跳过，不影响结果）
 go vet ./...
+go test ./...        # 真实平台集成测试默认门控跳过
+node --check internal/web/web/app.js
 ```
 
-零外部依赖（仅 Go 标准库），`go mod` 无 require 项。
-
-### 真实账号刷课测试（可选）
-
-`internal/platform/chaoxing_live_test.go` 是环境变量门控的集成测试，直接调用平台层、不占 Web 端口。
-使用前把已登录的 `chaoxing_cookies.txt` 放到 `profiles/default/state/`：
-
-```powershell
-$env:CX_BRUSH_LIVE="1"
-$env:CX_BRUSH_SCAN="1"; go test ./internal/platform/ -run TestLiveBrushChaoxing -v   # 扫描各课章节/未完成数
-$env:CX_BRUSH_COURSE="4"; $env:CX_BRUSH_LIMIT="1"; go test ./internal/platform/ -run TestLiveBrushChaoxing -v  # 刷指定课 1 个章节
-```
-
-门控变量：`CX_SLUG`(档案名，默认 default)、`CX_BRUSH_COURSE`(课程序号)、`CX_BRUSH_DRYRUN=1`(只展开任务点)、`CX_BRUSH_LIMIT`(最多刷几章)、`CX_SCAN_N`(扫描前 N 门)。⚠️ 刷课会真实修改账号进度。
-
-## 隐私
-
-真实配置（`web-data/config.ini`，含 API key / 题库 token）、登录态（`profiles/`）、题库缓存（`shared/`）均通过 `.gitignore` 排除，不在版本库中。集成测试默认跳过，只有显式设置 `CX_*` 环境变量才会连接真实平台。
+零外部依赖（仅 Go 标准库），`go.mod` 无 require 项。平台协议细节内嵌在 `internal/platform/` 代码与注释中。
 
 ## 说明
 

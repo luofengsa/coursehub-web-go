@@ -56,6 +56,7 @@ type Server struct {
 	cacheStore   *module.CacheStore
 	captchaStore *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
 	loginScanner *module.LoginScanner
+	zhsProxy     *ZhsProxy // 智慧树播放页/验证码反向代理（iframe 内嵌）
 
 	// 平台函数（由 main 注入，避免包循环依赖）
 	CoursesFn    func(platform, account string, deep bool) ([]core.CourseRow, error)
@@ -84,6 +85,7 @@ func NewServer(root string) *Server {
 	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
 	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
 	s.captchaStore = core.NewCaptchaStore(root)
+	s.zhsProxy = NewZhsProxy(s)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
 	return s
 }
@@ -114,6 +116,12 @@ func (s *Server) ConfigBool(section, key string, def bool) bool {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", s.api)
+	// 智慧树反向代理：iframe 加载官方播放页与滑块组件。
+	if s.zhsProxy != nil {
+		mux.HandleFunc("/proxy/zhs/raw", s.zhsProxy.HandleRaw)
+		mux.HandleFunc("/proxy/zhs/p/", s.zhsProxy.HandlePath)
+		mux.HandleFunc("/proxy/zhs/page", s.zhsProxy.HandlePage)
+	}
 	ServeFrontend(mux)
 	return csrfGuard(mux, s.config.GetBool("server", "lan_mode", false))
 }
@@ -145,6 +153,12 @@ func portOf(hostport string) string {
 // lanMode=true（内网开放）时放宽 Host/Origin 的 loopback 限制，允许局域网设备访问。
 func csrfGuard(next http.Handler, lanMode bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// iframe 内加载智慧树代理页：导航/subresource 的 Sec-Fetch-Site 可能是 same-site，
+		// 不适用 API 的 CSRF 规则；目标域名已在代理层做白名单，直接放行。
+		if strings.HasPrefix(r.URL.Path, "/proxy/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !lanMode && !loopbackHost(r.Host) {
 			http.Error(w, "Forbidden host", 403)
 			return
@@ -824,7 +838,7 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 					s.log("err", row.Name+" 刷课失败："+err.Error())
 					// 验证码/风控失败 → 单独记录到验证码清单（带原任务 payload，供确认后继续）。
 					if s.captchaStore != nil && core.IsCaptchaError(err.Error()) {
-						s.captchaStore.Add(acc, plat, "brush", t.Name, row.Name+"："+err.Error(), t.Payload)
+						s.captchaStore.AddRac(acc, plat, "brush", t.Name, row.Name+"："+err.Error(), row.Extra["rac"], t.Payload)
 						cb(row.Name, 100, "遇到验证码，已放入「验证码」页，处理后点确认继续")
 					} else {
 						cb(row.Name, 100, "刷课失败："+err.Error())

@@ -21,6 +21,7 @@ type CaptchaItem struct {
 	TaskName   string                 `json:"taskName"`
 	Message    string                 `json:"message"` // 触发原因
 	URL        string                 `json:"url"`     // 官方验证入口
+	Rac        string                 `json:"rac"`     // 知到课程 recruitAndCourseId（内嵌播放页用）
 	Payload    map[string]interface{} `json:"payload"` // 原任务提交参数，用于重跑
 	Time       int64                  `json:"time"`
 	Resolved   bool                   `json:"resolved"`
@@ -64,6 +65,11 @@ func IsCaptchaError(msg string) bool {
 
 // Add 记录一条验证码事件（同账号+平台+动作+未处理 去重，保留最新 payload）。
 func (c *CaptchaStore) Add(account, platform, action, taskName, message string, payload map[string]interface{}) {
+	c.AddRac(account, platform, action, taskName, message, "", payload)
+}
+
+// AddRac 同 Add，额外携带知到课程 rac（用于验证码页内嵌官方播放页）。
+func (c *CaptchaStore) AddRac(account, platform, action, taskName, message, rac string, payload map[string]interface{}) {
 	if !IsCaptchaError(message) {
 		return
 	}
@@ -75,6 +81,9 @@ func (c *CaptchaStore) Add(account, platform, action, taskName, message string, 
 			items[i].Message = message
 			items[i].Payload = payload
 			items[i].TaskName = taskName
+			if rac != "" {
+				items[i].Rac = rac
+			}
 			items[i].Time = time.Now().UnixMilli()
 			c.save(items)
 			return
@@ -83,7 +92,7 @@ func (c *CaptchaStore) Add(account, platform, action, taskName, message string, 
 	items = append(items, CaptchaItem{
 		ID:      time.Now().Format("20060102150405.000") + "-" + account,
 		Account: account, Platform: platform, Action: action, TaskName: taskName,
-		Message: message, URL: OfficialVerifyURL(platform), Payload: payload, Time: time.Now().UnixMilli(),
+		Message: message, URL: OfficialVerifyURL(platform), Rac: rac, Payload: payload, Time: time.Now().UnixMilli(),
 	})
 	c.save(items)
 }

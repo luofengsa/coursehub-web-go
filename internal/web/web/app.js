@@ -805,29 +805,43 @@ async function clearActivity(){
 async function pageCaptchas(){
   $('content').innerHTML=`<div class="card">
     <div class="row spread" style="margin-bottom:12px"><div><h3 style="margin:0">⚑ 待处理验证码</h3>
-      <div class="desc small muted" style="margin-top:4px">刷课/作业遇到滑块或风控时，任务会停在这里。点「打开验证页」用对应账号在官方页面手动过验证，完成后点「确认已过并继续任务」，原任务会从断点继续。</div></div>
-      <div class="row" style="gap:6px"><button class="btn sm" onclick="renderCaptchas()">↻ 刷新</button><button class="btn sm" onclick="clearResolvedCaptchas()">清除已处理</button></div></div>
+      <div class="desc small muted" style="margin-top:4px">刷课遇到滑块/风控时任务停在这里。验证码窗口已<b>内嵌在本页</b>，直接在这里拖动滑块即可（已自动带入该账号登录态，无需再登录、无需跳转官方页）。过完点「确认已过并继续任务」，从断点接着刷。</div></div>
+      <div class="row" style="gap:6px"><button class="btn sm" onclick="renderCaptchas()">↻ 刷新列表</button><button class="btn sm" onclick="clearResolvedCaptchas()">清除已处理</button></div></div>
     <div id="capList"><div class="empty">加载中…</div></div></div>`;
   renderCaptchas();
 }
+let CAP_ITEMS=[];
 async function renderCaptchas(){
   const el=$('capList'); if(!el)return;
   const d=await api('/api/captchas'); const items=d.items||[];
+  CAP_ITEMS=items;
   updateCapBadge(d.pending||0);
   if(!items.length){ el.innerHTML='<div class="empty">暂无验证码事件。刷课/作业触发风控时会出现在这里。</div>'; return; }
   const accName=a=>esc((ACCOUNTS.find(x=>x.slug===a)||{}).name||a||'未知账号');
-  el.innerHTML=items.map(it=>`<div class="card" style="margin-bottom:12px;border-left:3px solid ${it.resolved?'var(--ok)':'var(--err)'}">
+  el.innerHTML=items.map((it,idx)=>`<div class="card" style="margin-bottom:16px;border-left:3px solid ${it.resolved?'var(--ok)':'var(--err)'}">
     <div class="row spread" style="gap:8px;flex-wrap:wrap">
       <div><span class="tag ${it.resolved?'ok':'err'}">${it.resolved?'✓ 已处理':'! 待处理'}</span> <b>${accName(it.account)}</b> <span class="tag">${esc(platLabel(it.platform))}</span> <span class="tag">${esc(it.action||'')}</span></div>
       <span class="small muted">${new Date(it.time).toLocaleString()}${it.taskName?' · '+esc(it.taskName):''}</span></div>
-    <div class="small" style="margin:8px 0;word-break:break-all">${esc(it.message)}</div>
-    <div class="row" style="gap:8px;flex-wrap:wrap">
-      <button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button>
-      ${it.resolved?'':`<button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>`}
-    </div></div>`).join('');
+    <div class="small" style="margin:6px 0;word-break:break-all">${esc(it.message)}</div>
+    ${(!it.resolved && it.platform==='zhs' && it.rac)?`
+      <div class="cap-frame-wrap" style="margin:10px 0;border:1px solid var(--stroke);border-radius:10px;overflow:hidden;background:#fff">
+        <div class="row spread" style="padding:6px 10px;background:var(--card,#1c1f24);border-bottom:1px solid var(--stroke)">
+          <span class="small muted">🔒 内嵌验证窗口（已带入 ${accName(it.account)} 登录态）</span>
+          <span class="row" style="gap:6px">
+            <button class="btn sm" onclick="reloadCaptchaFrame(${idx})">↻ 重载</button>
+            <button class="btn sm" onclick="openCaptchaBig(${idx})">⤢ 放大</button>
+          </span></div>
+        <iframe id="capFrame${idx}" src="/proxy/zhs/page?account=${encodeURIComponent(it.account)}&rac=${encodeURIComponent(it.rac)}"
+          style="width:100%;height:420px;border:0;display:block" loading="lazy"></iframe>
+      </div>`:(!it.resolved?`<div style="margin:8px 0"><button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button></div>`:'')}
+    ${it.resolved?'':`<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>
+      <span class="small muted">过完滑块、页面提示验证成功后，再点这个按钮。</span></div>`}
+    </div>`).join('');
 }
+function reloadCaptchaFrame(idx){ const f=document.getElementById('capFrame'+idx); if(f){ f.src=f.src; toast('验证窗口已重载'); } }
+function openCaptchaBig(idx){ const it=CAP_ITEMS[idx]; if(it&&it.rac) window.open('/proxy/zhs/page?account='+encodeURIComponent(it.account)+'&rac='+encodeURIComponent(it.rac),'_blank'); }
 async function confirmCaptcha(id){
-  if(!confirm('确认已在官方页面完成验证码？确认后原任务会继续运行。')) return;
+  if(!confirm('确认已在上方内嵌窗口完成滑块验证？确认后原任务会从断点继续运行。')) return;
   const d=await post('/api/captcha/confirm',{id});
   if(d.ok){ toast('已确认，任务 '+d.task_id+' 继续运行'); renderCaptchas(); go('tasks'); }
   else toast('操作失败：'+(d.message||''));
