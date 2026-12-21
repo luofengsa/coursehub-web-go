@@ -25,6 +25,9 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"cancelSelectedTasks()",
 		"每门课提交为独立任务",
 		"keys:[r.key]",
+		"captchaAutoResumed",
+		"已在其他浏览器/APP完成验证",
+		"验证通过 · 已自动续刷",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

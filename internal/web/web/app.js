@@ -874,8 +874,8 @@ async function renderCaptchas(){
       <span class="small muted">${new Date(it.time).toLocaleString()}${it.taskName?' · '+esc(it.taskName):''}</span></div>
     <div class="small" style="margin:6px 0;word-break:break-all">${esc(it.message)}</div>
     ${(!it.resolved && it.platform==='zhs' && it.rac)?`<div id="capBox${idx}" style="margin:10px 0"></div>`:(!it.resolved?`<div style="margin:8px 0"><button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button></div>`:'')}
-    ${it.resolved?'':(it.payload?`<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>
-      <span class="small muted">验证通过后，再点这个按钮。</span></div>`:`<div class="small muted" style="margin-top:8px">（此记录来自课程扫描，没有可续跑的原任务；过完验证码后重新点刷课即可）</div>`)}
+    ${it.resolved?'':(it.payload?`<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 已在其他浏览器/APP完成验证？点此确认继续</button>
+      <span class="small muted">在本页用「启动验证码」通过后会自动续刷，无需点此按钮；只有外部验证才需手动确认。</span></div>`:`<div class="small muted" style="margin-top:8px">（此记录来自课程扫描，没有可续跑的原任务；过完验证码后重新点刷课即可）</div>`)}
     </div>`).join('');
   for(let i=0;i<items.length;i++){
     if(items[i] && items[i].platform==='zhs' && items[i].rac && !items[i].resolved){
@@ -896,6 +896,7 @@ function capEnsurePoll(id, idx){
       const i=CAP_ITEMS.findIndex(x=>x.id===id);
       if(i>=0) paintCapBox(i);
       if(d.session.state!=='starting' && d.session.state!=='clicking'){ clearInterval(CAP_POLL[id]); delete CAP_POLL[id]; }
+      if(captchaAutoResumed(d.session)) return;
     } else { clearInterval(CAP_POLL[id]); delete CAP_POLL[id]; }
   }, 1500);
 }
@@ -926,7 +927,7 @@ function paintCapBox(idx){
     return;
   }
   if(s.state==='passed'){
-    box.innerHTML='<span class="tag ok">✓ 验证通过</span> <span class="small muted">'+esc(s.message||'现在可以点下方「确认已过并继续任务」')+'</span>';
+    box.innerHTML=(s.autoResumed?'<span class="tag ok">✓ 验证通过 · 已自动续刷</span>':'<span class="tag ok">✓ 验证通过</span>')+' <span class="small muted">'+esc(s.message||'')+'</span>';
     return;
   }
   if(s.state==='error'){
@@ -960,7 +961,20 @@ async function capImgClick(ev, idx){
   if(d.session){ CAP_SESSION[it.id]=d.session; }
   else { s.state='captcha'; toast('点击失败：'+(d.message||'')); }
   paintCapBox(idx);
-  if(CAP_SESSION[it.id] && CAP_SESSION[it.id].state==='passed'){ toast('验证通过，可点「确认已过并继续任务」'); }
+  if(captchaAutoResumed(CAP_SESSION[it.id])) return;
+  if(CAP_SESSION[it.id] && CAP_SESSION[it.id].state==='passed'){ toast(CAP_SESSION[it.id].message||'验证通过'); }
+}
+
+// 验证码在项目内浏览器中通过 → 后端已自动续跑，前端直接跳到任务池并提示；
+// 只有外部验证（官方网页/APP/其他浏览器）才保留手动确认入口。
+function captchaAutoResumed(s){
+  if(s && s.state==='passed' && s.autoResumed){
+    toast('验证通过，已自动继续任务'+(s.taskId?' '+s.taskId:''));
+    renderCaptchas();
+    go('tasks');
+    return true;
+  }
+  return false;
 }
 
 async function confirmCaptcha(id){
