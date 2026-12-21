@@ -1,0 +1,29 @@
+package web
+
+import (
+	"io/fs"
+	"strings"
+	"testing"
+)
+
+// 课程/作业页默认筛选与章节进度加载属于前端固定行为，避免后续改版再次丢失。
+func TestFrontendCourseDefaults(t *testing.T) {
+	front, err := Frontend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := fs.ReadFile(front, "app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(raw)
+	for _, want := range []string{
+		"getFilter('cUndone','1')",
+		"getFilter('hUndone','1')",
+		"/api/courses?platform=${plat}&deep=1",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("前端默认行为缺失 %q", want)
+		}
+	}
+}

@@ -11,6 +11,14 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-21",
+		Title: "课程页恢复「只看未完成」默认勾选",
+		Items: []string{
+			"课程页「只看未完成」恢复默认勾选，仍可手动取消并记住选择",
+			"章节进度继续默认始终加载，无需用户额外勾选",
+		},
+	},
+	{
+		Date:  "2026-12-21",
 		Title: "平台标识统一为「智慧树/知到」",
 		Items: []string{
 			"平台筛选、账号登录卡片、课程与作业标签统一显示「智慧树/知到」，明确两者为同一个平台",
