@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -92,4 +93,66 @@ func TestTaskQueueSingleAccountSerial(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return second.status() == "done" }, "同账号第二个任务未完成")
 	close(releaseOther)
 	waitFor(t, 2*time.Second, func() bool { return other.status() == "done" }, "其他账号任务未完成")
+}
+
+// 同一账号的不同平台走不同调度通道：互不阻塞；同一通道内仍按并发上限串行。
+func TestTaskQueueLanesIsolatePlatforms(t *testing.T) {
+	q := NewTaskQueue(1)
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+	a := q.SubmitInLane("cx", "brush", "acc-A", "acc-A|chaoxing", func(t *Task, cb func(string, float64, string)) error {
+		<-releaseA
+		return nil
+	})
+	b := q.SubmitInLane("zhs", "brush", "acc-A", "acc-A|zhs", func(t *Task, cb func(string, float64, string)) error {
+		<-releaseB
+		return nil
+	})
+	a2 := q.SubmitInLane("cx2", "brush", "acc-A", "acc-A|chaoxing", func(t *Task, cb func(string, float64, string)) error {
+		return nil
+	})
+	waitFor(t, 2*time.Second, func() bool {
+		return a.status() == "running" && b.status() == "running"
+	}, "同账号不同平台应同时运行")
+	if a2.status() != "queued" {
+		t.Fatalf("同账号同平台第二个任务应 queued，实际 %s", a2.status())
+	}
+	close(releaseA)
+	close(releaseB)
+	waitFor(t, 2*time.Second, func() bool {
+		return a.status() == "done" && b.status() == "done" && a2.status() == "done"
+	}, "通道任务未全部完成")
+}
+
+// 重启恢复出来的 queued/resumable 任务可以被取消（不能因 done 已关闭而 panic），且取消后不再被 Resume。
+func TestRestoredResumableTaskCanBeCancelled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	q1 := NewTaskQueueWithPersist(1, path)
+	release := make(chan struct{})
+	task := q1.Submit("running", "brush", "acc-A", func(t *Task, cb func(string, float64, string)) error {
+		<-release
+		return nil
+	})
+	task.SetPayload(map[string]interface{}{"action": "brush", "account": "acc-A"})
+	waitFor(t, 2*time.Second, func() bool { return task.status() == "running" }, "任务未启动")
+	q1.Close()
+
+	q2 := NewTaskQueueWithPersist(1, path)
+	defer q2.Close()
+	close(release)
+	if got := q2.Get(task.ID); got == nil || got["status"] != "queued" || got["resumable"] != true {
+		t.Fatalf("重启后应为 queued+resumable，实际 %#v", got)
+	}
+	if !q2.Cancel(task.ID) {
+		t.Fatal("恢复出来的 queued 任务应可取消")
+	}
+	if got := q2.Get(task.ID); got["status"] != "cancelled" {
+		t.Fatalf("取消后应为 cancelled，实际 %v", got["status"])
+	}
+	if n := q2.Resume(func(tt *Task, payload map[string]interface{}, cb func(string, float64, string)) error {
+		t.Error("已取消的恢复任务不应被 Resume 执行")
+		return nil
+	}); n != 0 {
+		t.Fatalf("Resume 应忽略已取消任务，实际恢复 %d", n)
+	}
 }

@@ -373,6 +373,9 @@ func (s *Server) Wire() {
 	})
 	// 重启续跑：Wire 完成后注入执行体，把恢复出来的任务重新入队。
 	// action 从保存的 payload 里取（提交时 d["action"] 即动作名）。
+	if n := s.prepareQueuedTasks(); n > 0 {
+		s.log("info", fmt.Sprintf("已清理 %d 个重复排队任务", n))
+	}
 	if n := s.queue.Resume(func(t *core.Task, payload map[string]interface{}, cb func(string, float64, string)) error {
 		action := core.JStr(payload, "action")
 		if action == "" {
