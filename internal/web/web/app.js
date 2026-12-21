@@ -443,7 +443,7 @@ async function pageCourses(){
   renderCourseBody();
 }
 function renderCourseBody(){
-  const plat=getFilter('cPlat','all'), undone=getFilter('cUndone','0');
+  const plat=getFilter('cPlat','all'), undone=getFilter('cUndone','1');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
     <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
