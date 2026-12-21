@@ -11,6 +11,18 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-21",
+		Title: "全量代码审查：安全与并发稳定性修复",
+		Items: []string{
+			"修复局域网模式下 Origin 只校验端口、未校验 Host 导致跨站请求可绕过的问题；现在 Origin Host 必须与请求 Host 完全一致",
+			"修复 /api/tasks/get 查询不存在的任务返回 null 而不是 404 错误的问题",
+			"修复非法 slug 调用清除登录态时可能落到 default 档案并误删其 Cookie 的问题",
+			"修复服务重启后同通道任务按随机顺序恢复的问题，改为按创建时间与序号保持 FIFO",
+			"修复代理 Cookie 合并并发覆盖、任务/缓存/代理/计划 JSON 非原子写与并发写竞态",
+			"current.txt 中出现非法档案名时自动回落 default，避免无效当前档案",
+		},
+	},
+	{
+		Date:  "2026-12-21",
 		Title: "验证码启动增加加载进度条",
 		Items: []string{
 			"验证码启动时显示「启动浏览器 → 读取登录态 → 注入 Cookie → 载入课程页 → 等待弹窗」阶段及百分比进度条",

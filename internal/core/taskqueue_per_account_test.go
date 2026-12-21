@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -154,5 +155,69 @@ func TestRestoredResumableTaskCanBeCancelled(t *testing.T) {
 		return nil
 	}); n != 0 {
 		t.Fatalf("Resume 应忽略已取消任务，实际恢复 %d", n)
+	}
+}
+
+// 重启恢复后同通道任务仍按创建顺序/序号 FIFO 入队，不受 sync.Map 遍历随机顺序影响。
+func TestResumePreservesOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	q1 := NewTaskQueueWithPersist(1, path)
+	block := make(chan struct{})
+	ids := []string{}
+	for i := 0; i < 3; i++ {
+		id := ""
+		task := q1.SubmitInLane(fmt.Sprintf("t%d", i), "brush", "acc", "acc|plat", func(tt *Task, cb func(string, float64, string)) error {
+			<-block
+			return nil
+		})
+		task.SetPayload(map[string]interface{}{"action": "brush", "account": "acc"})
+		id = task.ID
+		ids = append(ids, id)
+	}
+	waitFor(t, 2*time.Second, func() bool { return q1.Get(ids[0])["status"] == "running" }, "首个任务未启动")
+	q1.Close()
+	close(block)
+
+	q2 := NewTaskQueueWithPersist(1, path)
+	defer q2.Close()
+	var mu sync.Mutex
+	order := []string{}
+	firstStarted := make(chan struct{})
+	allDone := make(chan struct{})
+	release := make(chan struct{})
+	n := q2.Resume(func(tt *Task, payload map[string]interface{}, cb func(string, float64, string)) error {
+		mu.Lock()
+		order = append(order, tt.ID)
+		count := len(order)
+		mu.Unlock()
+		if count == 1 {
+			close(firstStarted)
+			<-release
+		}
+		if count == 3 {
+			close(allDone)
+		}
+		return nil
+	})
+	if n != 3 {
+		t.Fatalf("Resume 应恢复 3 个任务，实际 %d", n)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("恢复后的首个任务未启动")
+	}
+	close(release)
+	select {
+	case <-allDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("恢复后的任务未全部完成")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range ids {
+		if order[i] != ids[i] {
+			t.Fatalf("恢复执行顺序应为 %v，实际 %v", ids, order)
+		}
 	}
 }
