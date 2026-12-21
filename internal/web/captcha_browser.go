@@ -27,6 +27,9 @@ type CaptchaBrowserMgr struct {
 	mu       sync.Mutex
 	sessions map[string]*capBrowserSession
 	seq      int
+
+	// runStartFn 测试可注入替身（默认 nil 使用 runStart），避免单元测试依赖本机安装 agent-browser。
+	runStartFn func(*capBrowserSession) error
 }
 
 type capBrowserSession struct {
@@ -204,7 +207,11 @@ func (m *CaptchaBrowserMgr) Start(itemID string) (map[string]interface{}, error)
 	// 异步启动：立即返回 starting，前端马上显示进度而不是一直卡在「加载中」；
 	// 真实打开浏览器/注入 cookie/等弹窗在后台执行，前端通过 /state 轮询结果。
 	go func() {
-		if err := m.runStart(sess); err != nil {
+		run := m.runStart
+		if m.runStartFn != nil {
+			run = m.runStartFn
+		}
+		if err := run(sess); err != nil {
 			sess.mu.Lock()
 			sess.state = "error"
 			sess.message = err.Error()

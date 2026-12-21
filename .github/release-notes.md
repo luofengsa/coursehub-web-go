@@ -1,8 +1,20 @@
-# CourseHub Web Go v1.1.0
+# CourseHub Web Go v1.1.1
 
-本版本汇总了验证码、任务队列、章节检测和仓库整理等一批修复，并首次提供 Windows / Linux 双平台单文件可执行程序。
+本版本在 v1.1.0 的基础上补齐了验证码自动续刷、启动进度条与 CI 打包稳定性修复，提供 Windows / Linux 双平台单文件可执行程序。
 
 ## 主要更新
+
+### 验证码与续刷
+
+- 在本项目内嵌验证码浏览器内验证通过后**自动续刷**，无需手动再点确认；外部浏览器 / 官方 APP 完成验证时仍保留手动确认入口。
+- 验证码启动时显示阶段文案与加载进度条：启动浏览器 → 读取登录态 → 一次性注入 Cookie → 载入课程页 → 等待弹窗 → 截取验证码。
+- 断点续刷：服务重启后未完成任务自动恢复；验证码通过后按平台服务器已确认的进度继续，已完成视频 / 章节会跳过。
+
+### CI 与发布
+
+- GitHub Actions 升级到当前官方主版本（checkout v7、setup-go v7、upload-artifact v7、download-artifact v8、action-gh-release v3）。
+- 修复测试在未安装 agent-browser 的 CI 环境中竞态失败、临时目录清理竞态等打包阻塞问题。
+- 发布流程：测试 → Windows / Linux x64 单文件构建 → 生成 `SHA256SUMS.txt` → 创建 / 更新 GitHub Release。
 
 ### 任务队列与并发
 
