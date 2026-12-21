@@ -87,6 +87,14 @@ node --check internal/web/web/app.js
 - `profiles/`、`web-data/`、`shared/`、`release/`、`docs/`、`artifacts/`、`.agents/`、日志和可执行文件均由 `.gitignore` 排除，只保留在本地。
 - 单元测试使用占位账号与合成 ID；需要真实账号的集成测试必须显式设置环境变量门控后才会运行。
 
+## 版本与发布
+
+当前版本 `v1.1.0`（见 `internal/web/server.go` 的 `appVersion`）。
+
+- 推送 `v*` 格式的 Git 标签（如 `v1.1.0`）会触发 GitHub Actions 自动测试、构建 Windows/Linux x64 单文件程序并创建 GitHub Release。
+- 也可以在 GitHub Actions 页面手动运行 **CI & Release** 工作流，填写 `version`（不带 `v` 前缀）和是否预发布。
+- 发布资产包含两个平台的可执行文件与 `SHA256SUMS.txt`；发布说明来自 `.github/release-notes.md`。
+
 ## 开源许可
 
 本项目采用 [Apache License 2.0](LICENSE) 授权。版权归 luofengsa 及 CourseHub 贡献者所有，详见 [NOTICE](NOTICE)、[贡献者名单](.github/CONTRIBUTORS.md) 与 [贡献者权益与版权链](CONTRIBUTOR_RIGHTS.md)。项目源代码文件带有 `SPDX-License-Identifier: Apache-2.0` 头。
