@@ -203,12 +203,20 @@ func (t *Task) status() string {
 	return t.Status
 }
 
-// TaskQueue 固定并发任务队列：固定数量 worker + 有界排队，避免每个提交都阻塞一个 goroutine。
+// accountQueue 单个账号的任务队列：同一账号最多同时执行 concurrency 个任务，
+// 不同账号各自独立，不共享全局 worker 槽位。
+type accountQueue struct {
+	running int
+	pending []*Task
+}
+
+// TaskQueue 按账号隔离的任务队列：只限制单账号并发，账号之间互不阻塞。
 type TaskQueue struct {
 	concurrency int
 	tasks       sync.Map
 	seq         atomic.Int64
-	jobs        chan *Task
+	mu          sync.Mutex
+	accounts    map[string]*accountQueue
 
 	terminal    []string // 已结束任务的 id，FIFO 淘汰（上限 500）
 	terminalSet map[string]bool
@@ -257,11 +265,9 @@ func (q *TaskQueue) Resume(fn ResumeFunc) int {
 			return fnLocal(tt, payload, cb)
 		}
 		t.mu.Unlock()
-		select {
-		case q.jobs <- t:
+		if q.enqueue(t) {
 			n++
-		case <-t.done:
-		default:
+		} else {
 			// 队列满：标记为 failed，避免永久 queued。
 			t.set("failed", -1, "任务队列已满，续跑失败")
 		}
@@ -278,20 +284,18 @@ func (q *TaskQueue) Resume(fn ResumeFunc) int {
 
 // NewTaskQueueWithPersist 创建队列并可选启用磁盘持久化。
 // persistPath 由 Server 传入（root/web-data/tasks.json）；为空时纯内存。
+// n 为“单账号”同时执行任务数，不再是全局 worker 数。
 func NewTaskQueueWithPersist(n int, persistPath string) *TaskQueue {
 	if n < 1 {
 		n = 1
 	}
-	q := &TaskQueue{concurrency: n, jobs: make(chan *Task, maxQueuedTasks), terminalSet: map[string]bool{}, persistPath: persistPath}
+	q := &TaskQueue{concurrency: n, accounts: map[string]*accountQueue{}, terminalSet: map[string]bool{}, persistPath: persistPath}
 	if persistPath != "" {
 		q.flushTicker = time.NewTicker(time.Second)
 		q.stopFlush = make(chan struct{})
 		q.dirtySignal = make(chan struct{}, 1)
 		q.load()
 		go q.flushLoop()
-	}
-	for i := 0; i < n; i++ {
-		go q.worker()
 	}
 	return q
 }
@@ -458,59 +462,99 @@ type TaskFunc func(t *Task, cb func(name string, pct float64, detail string)) er
 // ResumeFunc 重启后用保存的 payload 重建任务执行体。
 type ResumeFunc func(t *Task, payload map[string]interface{}, cb func(name string, pct float64, detail string)) error
 
-func (q *TaskQueue) worker() {
-	for t := range q.jobs {
-		// 每个出队任务无论取消、异常、完成都必须登记回收；evict 幂等。
-		func() {
-			defer q.evict(t.ID)
-			// 排队期间被取消则不再执行任务体。
-			if t.Cancelled() {
-				return
+// enqueue 把任务挂到所属账号的 FIFO 队列；同一账号满并发时保持 queued，其他账号不受影响。
+func (q *TaskQueue) enqueue(t *Task) bool {
+	account := t.Account
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	aq := q.accounts[account]
+	if aq == nil {
+		aq = &accountQueue{}
+		q.accounts[account] = aq
+	}
+	if len(aq.pending) >= maxQueuedTasks {
+		return false
+	}
+	aq.pending = append(aq.pending, t)
+	q.dispatchLocked(account, aq)
+	return true
+}
+
+// dispatchLocked 在账号并发额度内启动排队任务。调用方必须持有 q.mu。
+func (q *TaskQueue) dispatchLocked(account string, aq *accountQueue) {
+	for aq.running < q.concurrency && len(aq.pending) > 0 {
+		t := aq.pending[0]
+		aq.pending = aq.pending[1:]
+		if t.Cancelled() {
+			continue
+		}
+		aq.running++
+		go q.runAccountTask(account, t)
+	}
+}
+
+// runAccountTask 执行一个已获得账号额度的任务，结束后释放该账号额度并继续调度。
+func (q *TaskQueue) runAccountTask(account string, t *Task) {
+	// 每个任务无论取消、异常、完成都必须登记回收并释放账号额度；evict 幂等。
+	defer func() {
+		q.mu.Lock()
+		if aq := q.accounts[account]; aq != nil {
+			if aq.running > 0 {
+				aq.running--
 			}
-			t.set("running", 0, "")
-			if t.Cancelled() {
-				return
+			q.dispatchLocked(account, aq)
+			if aq.running == 0 && len(aq.pending) == 0 {
+				delete(q.accounts, account)
 			}
-			cb := func(n string, pct float64, d string) { t.set("running", int(pct), n+" "+d) }
-			func() {
-				// 任务体 panic 不能带崩进程，也不能让任务永远停在 running：转 failed。
-				defer func() {
-					if r := recover(); r != nil {
-						if t.Cancelled() || t.status() == "cancelled" {
-							return
-						}
-						t.set("failed", -1, fmt.Sprintf("任务异常：%v", r))
-					}
-				}()
-				err := t.fn(t, cb)
-				// 取消信号可能在任务体执行期间到达：终态不得覆盖 cancelled。
+		}
+		q.mu.Unlock()
+	}()
+	defer q.evict(t.ID)
+
+	// 排队期间被取消则不再执行任务体。
+	if t.Cancelled() {
+		return
+	}
+	t.set("running", 0, "")
+	if t.Cancelled() {
+		return
+	}
+	cb := func(n string, pct float64, d string) { t.set("running", int(pct), n+" "+d) }
+	func() {
+		// 任务体 panic 不能带崩进程，也不能让任务永远停在 running：转 failed。
+		defer func() {
+			if r := recover(); r != nil {
 				if t.Cancelled() || t.status() == "cancelled" {
 					return
 				}
-				if err != nil {
-					t.set("failed", -1, err.Error())
-				} else {
-					t.set("done", 100, "")
-				}
-			}()
+				t.set("failed", -1, fmt.Sprintf("任务异常：%v", r))
+			}
 		}()
-	}
+		err := t.fn(t, cb)
+		// 取消信号可能在任务体执行期间到达：终态不得覆盖 cancelled。
+		if t.Cancelled() || t.status() == "cancelled" {
+			return
+		}
+		if err != nil {
+			t.set("failed", -1, err.Error())
+		} else {
+			t.set("done", 100, "")
+		}
+	}()
 }
 
 func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
 	id := fmt.Sprintf("T%d-%d", time.Now().UnixMilli(), q.seq.Add(1))
 	t := &Task{ID: id, Name: name, Account: account, Action: action, Status: "queued", Created: time.Now().UnixMilli(), done: make(chan struct{}), fn: fn, q: q}
 	q.tasks.Store(id, t)
+	if !q.enqueue(t) {
+		// 单账号排队达到上限：直接以失败终态返回，避免无界堆积。
+		t.set("failed", -1, "任务队列已满")
+		q.evict(id)
+	}
 	select {
 	case q.dirtySignal <- struct{}{}:
 	default:
-	}
-	select {
-	case q.jobs <- t:
-	default:
-		// 队列已满：直接以失败终态返回，避免无界排队与 goroutine 堆积。
-		t.set("failed", -1, "任务队列已满")
-		q.evict(id)
 	}
 	return t
 }
@@ -598,4 +642,5 @@ func (q *TaskQueue) Stats() map[string]interface{} {
 		"queued": c["queued"], "cancelled": c["cancelled"], "total": c["total"]}
 }
 
+// Concurrency 返回单账号最大并行任务数（不是全进程并发上限）。
 func (q *TaskQueue) Concurrency() int { return q.concurrency }

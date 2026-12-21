@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"coursehub/internal/core"
 	"coursehub/internal/platform"
@@ -27,7 +28,22 @@ func (s *Server) Wire() {
 	ai := platform.NewAiAnswerClient(s.config, func(level, msg string) { s.log(level, "[AI] "+msg) })
 	ai.SetBank(s.aiBank) // AI 答过的题写入 AI 题库，下次直接命中
 	manual := s.manual
-	stealth := core.NewStealth(s.config) // 防风控：休息/夜间暂停/限速
+	// 防风控控制器按账号隔离：只累计/限制当前账号，不因其他账号的进度触发休息。
+	var stealthMu sync.Mutex
+	stealthBySlug := map[string]*core.Stealth{}
+	stealthFor := func(slug string) *core.Stealth {
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		stealthMu.Lock()
+		defer stealthMu.Unlock()
+		st := stealthBySlug[slug]
+		if st == nil {
+			st = core.NewStealth(s.config)
+			stealthBySlug[slug] = st
+		}
+		return st
+	}
 
 	// 结构化事件 → 任务动态（logstore），补上账号/平台维度。
 	eventOf := func(slug, plat string) platform.EventSink {
@@ -44,7 +60,7 @@ func (s *Server) Wire() {
 	zhsOf := func(slug string) *platform.Zhs {
 		z := platform.NewZhs(s.root, stateOf(slug), s.config.Get("question_bank", "token"), func(level, msg string) { s.log(level, msg) })
 		z.SetEvent(eventOf(slug, "zhs"))
-		z.SetStealth(stealth)
+		z.SetStealth(stealthFor(slug))
 		z.SetMistakes(s.mistakeStore)
 		z.SetSpeed(s.config.GetFloat("plats", "zhs_speed", 4))
 		z.SetAISpeed(s.config.GetFloat("plats", "zhs_ai_speed", 10)) // AI 智课单独倍速（应用设置，不写死）
@@ -73,9 +89,10 @@ func (s *Server) Wire() {
 	}
 	cxOf := func(slug string, task *core.Task, previewFn func(map[string]interface{})) *platform.Chaoxing {
 		cx := platform.NewChaoxing(stateOf(slug))
+		cx.SetJobs(s.config.GetInt("plats", "chaoxing_jobs", 8))
 		cx.Http().SetGuard(guard)
 		cx.SetEvent(eventOf(slug, "chaoxing"))
-		cx.SetStealth(stealth)
+		cx.SetStealth(stealthFor(slug))
 		cx.SetMistakes(s.mistakeStore)
 		if task != nil {
 			cx.SetStop(task.Cancelled) // 取消任务时刷课循环尽快退出
@@ -170,17 +187,18 @@ func (s *Server) Wire() {
 			}
 		}
 		var errs []string
+		st := stealthFor(slug)
 		if len(cxItems) > 0 {
 			cx := cxOf(slug, nil, preview)
-			stealth.PauseIfNight(func(l, m string) { s.log(l, m) })
+			st.PauseIfNight(func(l, m string) { s.log(l, m) })
 			for i, hw := range cxItems {
 				if stop != nil && stop() {
 					break
 				}
 				// 防风控：每份作业之间自适应延迟 + 每 N 份休息。
 				if i > 0 {
-					stealth.AdaptiveSleep()
-					stealth.RestAfterUnit(func(l, m string) { s.log(l, m) })
+					st.AdaptiveSleep()
+					st.RestAfterUnit(func(l, m string) { s.log(l, m) })
 				}
 				wrap := func(n string, pct float64, d string) { cb(n, float64(i+1)*100/float64(len(cxItems)), d) }
 				var res string
