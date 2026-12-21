@@ -26,6 +26,9 @@ import (
 // maxBody 请求体上限（multipart 等不涉及，这里只收 JSON）。
 const maxBody = 1 << 20
 
+// appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
+const appVersion = "1.1.0"
+
 // Server Web 服务。
 type Server struct {
 	root         string
@@ -209,11 +212,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		switch path {
 		case "/api/health":
-			out = core.M("ok", true, "service", "CourseHub Web", "version", "1.0.0")
+			out = core.M("ok", true, "service", "CourseHub Web", "version", appVersion)
 		case "/api/update/check":
 			out = s.checkUpdate()
 		case "/api/changelog":
-			out = core.M("ok", true, "current", "1.0.0", "items", changelogEntries)
+			out = core.M("ok", true, "current", appVersion, "items", changelogEntries)
 		case "/api/config":
 			items := []interface{}{}
 			for _, f := range s.config.Fields() {
@@ -741,7 +744,7 @@ func (s *Server) InvalidateVerify() {
 var updateRepo = "luofengsa/coursehub-web-go"
 
 func (s *Server) checkUpdate() map[string]interface{} {
-	const cur = "1.0.0"
+	const cur = appVersion
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
 	if err != nil {

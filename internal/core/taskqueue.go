@@ -240,6 +240,7 @@ type TaskQueue struct {
 	persistPath string        // 持久化文件（为空则不落盘）
 	flushTicker *time.Ticker  // 节流定时器（1 秒一次批量写）
 	stopFlush   chan struct{} // 关闭信号
+	flushDone   chan struct{} // flushLoop 退出信号（Close 等待它，避免写盘与测试清理竞态）
 	dirtySignal chan struct{} // 变更信号（非阻塞投递，合并高频更新）
 	resumeFn    ResumeFunc    // 重启后重建任务执行体（由 web 层注入）
 	flushMu     sync.Mutex    // 串行化写盘，避免多个 flush 竞争同一 tmp 文件互相覆盖
@@ -308,6 +309,7 @@ func NewTaskQueueWithPersist(n int, persistPath string) *TaskQueue {
 	if persistPath != "" {
 		q.flushTicker = time.NewTicker(time.Second)
 		q.stopFlush = make(chan struct{})
+		q.flushDone = make(chan struct{})
 		q.dirtySignal = make(chan struct{}, 1)
 		q.load()
 		go q.flushLoop()
@@ -377,6 +379,7 @@ func (q *TaskQueue) flushLoop() {
 		return
 	}
 	defer q.flushTicker.Stop()
+	defer close(q.flushDone)
 	for {
 		select {
 		case <-q.flushTicker.C:
@@ -415,9 +418,12 @@ func (q *TaskQueue) Close() {
 	}
 	select {
 	case <-q.stopFlush:
-		return
+		// 已触发关闭，等待 flushLoop 退出即可。
 	default:
 		close(q.stopFlush)
+	}
+	if q.flushDone != nil {
+		<-q.flushDone
 	}
 	q.flush()
 }

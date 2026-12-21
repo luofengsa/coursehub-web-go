@@ -106,6 +106,12 @@ func TestPrepareQueuedTasksCleansDuplicatesAndSetsLane(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	for srv.queue.Get(otherPlat.ID)["status"] != "running" {
+		if time.Now().After(waitDeadline) {
+			t.Fatal("其他平台任务未并行运行")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	canceled := srv.prepareQueuedTasks()
 	if canceled != 1 {
 		t.Fatalf("应清理 1 个重复排队任务，实际 %d", canceled)

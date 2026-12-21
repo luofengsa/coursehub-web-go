@@ -351,7 +351,8 @@ func bankPathFromSource(root, source string) string {
 	if source == "" || source == "shared" || filepath.Clean(source) == filepath.Clean("shared/question-bank.json") {
 		return SharedBankPath(root)
 	}
-	clean := filepath.ToSlash(filepath.Clean(source))
+	// 同时兼容 Windows 反斜杠与 POSIX 斜杠，避免同一份 source 在不同系统上解析不一致。
+	clean := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(source, "\\", "/")))
 	parts := strings.Split(clean, "/")
 	// 期望形如 profiles/<slug>/state/question-bank.json
 	if len(parts) == 4 && parts[0] == "profiles" && parts[2] == "state" && parts[3] == "question-bank.json" && ValidSlug(parts[1]) {
