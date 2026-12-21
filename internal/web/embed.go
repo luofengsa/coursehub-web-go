@@ -7,6 +7,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed web/*
@@ -23,5 +24,12 @@ func ServeFrontend(mux *http.ServeMux) {
 	if err != nil {
 		return
 	}
-	mux.Handle("/", http.FileServer(http.FS(sub)))
+	files := http.FileServer(http.FS(sub))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 前端是内嵌单页：HTML/JS 禁缓存，避免浏览器拿旧版页面导致验证码页等改动不生效。
+		if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") || strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		files.ServeHTTP(w, r)
+	}))
 }

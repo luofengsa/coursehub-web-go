@@ -49,14 +49,15 @@ type Server struct {
 	verifyLast []map[string]interface{}
 
 	// Java 版对齐模块：代理池 / 计划任务 / 全量日志 / 缓存 / 登录态扫描。
-	webDataDir   string
-	proxyPool    *module.ProxyPool
-	scheduler    *module.Scheduler
-	logStore     *module.LogStore
-	cacheStore   *module.CacheStore
-	captchaStore *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
-	loginScanner *module.LoginScanner
-	zhsProxy     *ZhsProxy // 智慧树播放页/验证码反向代理（iframe 内嵌）
+	webDataDir     string
+	proxyPool      *module.ProxyPool
+	scheduler      *module.Scheduler
+	logStore       *module.LogStore
+	cacheStore     *module.CacheStore
+	captchaStore   *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
+	loginScanner   *module.LoginScanner
+	zhsProxy       *ZhsProxy          // 智慧树播放页/验证码反向代理（iframe 内嵌）
+	captchaBrowser *CaptchaBrowserMgr // 验证码浏览器中枢（只显示验证码弹窗，用户点选后回放）
 
 	// 平台函数（由 main 注入，避免包循环依赖）
 	CoursesFn    func(platform, account string, deep bool) ([]core.CourseRow, error)
@@ -86,6 +87,7 @@ func NewServer(root string) *Server {
 	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
 	s.captchaStore = core.NewCaptchaStore(root)
 	s.zhsProxy = NewZhsProxy(s)
+	s.captchaBrowser = NewCaptchaBrowserMgr(s)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
 	return s
 }
@@ -209,6 +211,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("ok", true, "service", "CourseHub Web", "version", "1.0.0")
 		case "/api/update/check":
 			out = s.checkUpdate()
+		case "/api/changelog":
+			out = core.M("ok", true, "current", "1.0.0", "items", changelogEntries)
 		case "/api/config":
 			items := []interface{}{}
 			for _, f := range s.config.Fields() {
@@ -233,6 +237,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			out = core.M("ok", true, "count", len(items), "pending", pending, "items", items)
+		case "/api/captcha/browser/state":
+			sess := s.captchaBrowser.State(q.Get("id"))
+			if sess == nil {
+				out = core.M("ok", false, "message", "没有进行中的验证码浏览器会话")
+			} else {
+				out = core.M("ok", true, "session", sess)
+			}
 		case "/api/bank/export":
 			bank := core.ExportBank(s.root, s.profiles)
 			out = core.M("ok", true, "count", len(bank), "bank", bank)
@@ -516,12 +527,39 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				out = core.M("ok", false, "message", err.Error())
 			} else {
+				s.captchaBrowser.Close(id)
 				s.log("info", "验证码已确认，任务 "+tid+" 继续运行")
 				out = core.M("ok", true, "task_id", tid)
 			}
 		case "/api/captcha/clear-resolved":
 			n := s.captchaStore.ClearResolved()
 			out = core.M("ok", true, "count", n)
+		case "/api/captcha/browser/start":
+			// 启动验证码浏览器会话：注入账号 cookie → 打开知到刷课页 → 等验证码弹窗 → 回传弹窗截图。
+			id := core.JStr(d, "id")
+			sess, err := s.captchaBrowser.Start(id)
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error(), "session", sess)
+			} else {
+				out = core.M("ok", true, "session", sess)
+			}
+		case "/api/captcha/browser/click":
+			// 用户在弹窗截图上点选字母：把截图坐标换算成页面坐标并回放到浏览器。
+			id := core.JStr(d, "id")
+			x, y := core.JFloat(d, "x", -1), core.JFloat(d, "y", -1)
+			if x < 0 || y < 0 {
+				out = core.M("ok", false, "message", "点击坐标无效")
+				break
+			}
+			sess, err := s.captchaBrowser.Click(id, x, y)
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error(), "session", sess)
+			} else {
+				out = core.M("ok", true, "session", sess)
+			}
+		case "/api/captcha/browser/close":
+			s.captchaBrowser.Close(core.JStr(d, "id"))
+			out = core.M("ok", true)
 		case "/api/tasks/cancel":
 			out = core.M("ok", s.queue.Cancel(core.JStr(d, "id")))
 		case "/api/tasks/clear":
@@ -991,6 +1029,10 @@ func (s *Server) scanCoursesForAccount(plats []string, acc string, deep bool) []
 		rs, err := s.CoursesFn(p, acc, deep)
 		if err != nil {
 			s.log("warn", p+" 课程读取失败："+err.Error())
+			// 课程列表/深度统计也可能被平台验证码（-12）拦截：写入验证码清单，侧栏「验证码」页可见。
+			if s.captchaStore != nil && core.IsCaptchaError(err.Error()) {
+				s.captchaStore.AddRac(acc, p, "course", "", p+" 课程读取被验证码拦截："+err.Error(), "", nil)
+			}
 			continue
 		}
 		rows = append(rows, rs...)

@@ -29,7 +29,7 @@ const PAGES = [
   ['captchas','验证码','⚑','遇验证码暂停的任务，确认已过后继续'],
   ['settings','设置','⚙','答题来源与刷课参数'],
   ['banks','题库','▦','题库缓存 / 手动题库 / AI 题库 三合一'],
-  ['logs','日志','≡','运行记录'],
+  ['changelog','更新日志','≡','版本更新记录'],
 ];
 
 /** 页面级账号选择：默认跟随全局账号（''=未指定），可在页面内临时覆盖 */
@@ -75,7 +75,7 @@ function post(path,data){ return api(path,{method:'POST',headers:{'Content-Type'
 
 function renderNav(){
   const btn=([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${esc(ic)}</span><span>${esc(t)}</span></button>`;
-  const footKeys=['settings','logs']; // 设置/日志固定在侧栏底部（移动端并入底部标签栏末尾）
+  const footKeys=['settings','changelog']; // 设置/更新日志固定在侧栏底部（移动端并入底部标签栏末尾）
   $('nav').innerHTML = PAGES.filter(x=>!footKeys.includes(x[0])).map(btn).join('');
   const nf=$('navFoot'); if(nf) nf.innerHTML = PAGES.filter(x=>footKeys.includes(x[0])).map(btn).join('');
   const p = PAGES.find(x=>x[0]===current);
@@ -101,10 +101,14 @@ function updateFabCount(){
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
-  const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
-});
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,changelog:pageChangelog}[current]; fn&&fn(); api('/api/health').then(setHealthUI).catch(()=>{});
   api('/api/captchas').then(d=>updateCapBadge(d.pending||0)).catch(()=>{});
+}
+// 服务连接状态：右上角在线/离线 + 左下角「已连接 · v版本号」（原来左下角是写死的「连接中…」）。
+function setHealthUI(h){
+  const ok=h&&h.ok;
+  const el=$('health'); if(el){ el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`; }
+  const sf=$('sidefoot'); if(sf) sf.textContent = ok ? ('已连接' + (h&&h.version ? ' · v'+h.version : '')) : '未连接 · 服务离线';
 }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
   let sel=bar.querySelector('#accSel');
@@ -443,6 +447,7 @@ function renderCourseBody(){
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
     <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
+    <button class="btn sm" id="cShowEmptyBtn" onclick="toggleEmptyCourses()">${SHOW_EMPTY_COURSES?'隐藏无任务课程':'显示无任务课程'}</button>
     <button class="btn primary" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn" id="cLoadBtn" onclick="loadCourses(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="cCount"></span>
@@ -452,6 +457,7 @@ function renderCourseBody(){
 }
 let COURSE_ROWS=[];
 let _courseLoadSeq=0; // 防竞态：丢弃过期的异步加载结果
+let SHOW_EMPTY_COURSES=false; // 无视频任务课程默认隐藏，点「显示无任务课程」才显示
 async function loadCourses(cached){
   const seq=++_courseLoadSeq;
   const btn=cached?$('cLoadBtn'):$('cRescanBtn');
@@ -477,17 +483,27 @@ async function loadCourses(cached){
 // 新部署/未加载章节进度时 total=0，课程仍应可勾选（刷课本来就是去扫视频），
 // 之前 total>0 才给勾选导致别人部署后看不到勾选框。
 function brushable(r){ return !(Number(r.total)>0 && Number(r.done)>=Number(r.total)); }
+// 无视频任务课程：total=0 或状态为「无视频任务」；默认不显示。
+function isNoTaskCourse(r){ return Number(r.total)===0 || String(r.status||'').includes('无视频任务'); }
+function toggleEmptyCourses(){
+  SHOW_EMPTY_COURSES=!SHOW_EMPTY_COURSES;
+  const b=$('cShowEmptyBtn'); if(b) b.textContent=SHOW_EMPTY_COURSES?'隐藏无任务课程':'显示无任务课程';
+  renderCoursesLocal();
+}
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
   // 「只看未完成」只显示确有未完成任务点的课（total>0 且 done<total）；
   // 无视频任务(total=0)/已全部完成(done>=total)都不算未完成。
-  const rows=undone ? COURSE_ROWS.filter(brushable) : COURSE_ROWS;
-  $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
+  const base=undone ? COURSE_ROWS.filter(brushable) : COURSE_ROWS;
+  const hiddenCount=SHOW_EMPTY_COURSES ? 0 : base.filter(isNoTaskCourse).length;
+  const rows=SHOW_EMPTY_COURSES ? base : base.filter(r=>!isNoTaskCourse(r));
+  $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门` + (hiddenCount?`（已隐藏 ${hiddenCount} 门无任务）`:'');
   const batchBtn=`<button class="btn primary" style="margin-bottom:12px" onclick="queueBrushBatch()">批量刷课（勾选的课程）</button>`;
   if(!rows.length){
-    const hint=COURSE_ROWS.length===0
-      ? '<div class="empty">还没有课程缓存。请先点「重新扫描」拉取课程，之后即可勾选刷课。</div>'
-      : '<div class="empty">没有符合条件的课程（当前筛选下）</div>';
+    let hint;
+    if(COURSE_ROWS.length===0) hint='<div class="empty">还没有课程缓存。请先点「重新扫描」拉取课程，之后即可勾选刷课。</div>';
+    else if(hiddenCount>0) hint=`<div class="empty">当前筛选下没有可刷课程（另有 ${hiddenCount} 门无任务课程已隐藏，可点「显示无任务课程」查看）</div>`;
+    else hint='<div class="empty">没有符合条件的课程（当前筛选下）</div>';
     $('cList').innerHTML=hint+batchBtn; return;
   }
   const allAccounts=pageAcc('courses')==='';
@@ -674,11 +690,11 @@ async function renderTasks(){
     const st=t.status, pct=t.progress||0;
     const stTag=`<span class="tag ${st==='done'?'ok':st==='failed'?'err':st==='running'?'hi':''}">${esc(st)}</span>`;
     tr.innerHTML=`<td class="tt-name" title="${esc(t.name||'')}">${esc(t.name||'')}</td>
-     <td><span class="tag">${esc(t.type||t.action||'-')}</span></td>
-     <td class="muted tt-acc">${esc(t.account||'当前')}</td>
-     <td class="tt-prog"><div class="row"><div class="bar" style="flex:1"><i style="width:${pct}%"></i></div><span class="small muted">${pct}%</span></div></td>
-     <td class="tt-detail">${stTag}<div class="small muted tt-msg" title="${esc(t.message||'')}">${esc(t.message||'')}</div></td>
-     <td class="tt-act">${['queued','running'].includes(st)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
+     <td data-label="类型"><span class="tag">${esc(t.type||t.action||'-')}</span></td>
+     <td class="muted tt-acc" data-label="账号">${esc(t.account||'当前')}</td>
+     <td class="tt-prog" data-label="进度"><div class="row"><div class="bar" style="flex:1"><i style="width:${pct}%"></i></div><span class="small muted">${pct}%</span></div></td>
+     <td class="tt-detail" data-label="状态">${stTag}<div class="small muted tt-msg" title="${esc(t.message||'')}">${esc(t.message||'')}</div></td>
+     <td class="tt-act" data-label="">${['queued','running'].includes(st)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
     if(tb.children[i]!==tr) tb.insertBefore(tr,tb.children[i]||null);
   });
 }
@@ -696,6 +712,20 @@ async function pageLogs(){
   $('logBox').innerHTML=rows.length?rows.map(l=>`<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span><span>${esc(l.message)}</span></div>`).join(''):'<div class="empty">暂无日志</div>';
 }
 async function clearLogs(){ await post('/api/logs/clear',{}); refresh(); }
+
+/* ---------- 更新日志 ---------- */
+async function pageChangelog(){
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">更新日志</h3><span class="spacer"></span><button class="btn sm" onclick="checkUpdate()">检查更新</button><button class="btn sm" onclick="pageChangelog()">↻ 刷新</button></div>
+    <div id="chgList"><div class="empty">加载中…</div></div></div>`;
+  const d=await api('/api/changelog');
+  const items=(d&&d.items)||[];
+  const el=$('chgList'); if(!el) return;
+  if(!items.length){ el.innerHTML='<div class="empty">暂无更新记录</div>'; return; }
+  el.innerHTML=`<div class="small muted" style="margin-bottom:6px">当前版本 v${esc((d&&d.current)||'')}</div>`+items.map(e=>`<div style="padding:10px 0;border-bottom:1px solid var(--stroke)">
+    <div class="row" style="gap:8px;flex-wrap:wrap"><span class="tag hi">${esc(e.date||'')}</span><b>${esc(e.title||'')}</b></div>
+    <ul style="margin:6px 0 0 20px;padding:0;line-height:1.75;font-size:13px">${(e.items||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
+  </div>`).join('');
+}
 
 /* ---------- 代理池（对齐 Java） ---------- */
 async function pageProxies(){
@@ -801,20 +831,25 @@ async function clearActivity(){
   toast('已清除任务动态'); renderActivity();
 }
 
-/* ---------- 验证码：遇验证码暂停的任务，确认已过后继续 ---------- */
+/* ---------- 验证码：只显示验证码弹窗，用户点选后继续任务 ---------- */
+let CAP_ITEMS=[];
+let CAP_SESSION={}; // 验证码 id → 浏览器会话状态（由后端 /api/captcha/browser/* 提供）
+let CAP_POLL={};    // 验证码 id → 轮询定时器（starting 状态下自动刷新）
+let _capSig='';     // 待处理验证码签名（全局轮询对比，变化时自动刷新验证码页）
+
 async function pageCaptchas(){
   $('content').innerHTML=`<div class="card">
     <div class="row spread" style="margin-bottom:12px"><div><h3 style="margin:0">⚑ 待处理验证码</h3>
-      <div class="desc small muted" style="margin-top:4px">刷课遇到滑块/风控时任务停在这里。验证码窗口已<b>内嵌在本页</b>，直接在这里拖动滑块即可（已自动带入该账号登录态，无需再登录、无需跳转官方页）。过完点「确认已过并继续任务」，从断点接着刷。</div></div>
+      <div class="desc small muted" style="margin-top:4px">刷课遇到验证码/风控时任务停在这里。点「启动验证码」，页面只显示<b>验证码弹窗图片</b>，按提示在图片上点选即可（自动带入该账号登录态，不跳转官方页、无需再登录）。验证通过后点「确认已过并继续任务」，从断点接着刷。</div></div>
       <div class="row" style="gap:6px"><button class="btn sm" onclick="renderCaptchas()">↻ 刷新列表</button><button class="btn sm" onclick="clearResolvedCaptchas()">清除已处理</button></div></div>
     <div id="capList"><div class="empty">加载中…</div></div></div>`;
   renderCaptchas();
 }
-let CAP_ITEMS=[];
 async function renderCaptchas(){
   const el=$('capList'); if(!el)return;
   const d=await api('/api/captchas'); const items=d.items||[];
   CAP_ITEMS=items;
+  _capSig=items.filter(x=>!x.resolved).map(x=>x.id+'|'+x.time).join(',');
   updateCapBadge(d.pending||0);
   if(!items.length){ el.innerHTML='<div class="empty">暂无验证码事件。刷课/作业触发风控时会出现在这里。</div>'; return; }
   const accName=a=>esc((ACCOUNTS.find(x=>x.slug===a)||{}).name||a||'未知账号');
@@ -823,27 +858,100 @@ async function renderCaptchas(){
       <div><span class="tag ${it.resolved?'ok':'err'}">${it.resolved?'✓ 已处理':'! 待处理'}</span> <b>${accName(it.account)}</b> <span class="tag">${esc(platLabel(it.platform))}</span> <span class="tag">${esc(it.action||'')}</span></div>
       <span class="small muted">${new Date(it.time).toLocaleString()}${it.taskName?' · '+esc(it.taskName):''}</span></div>
     <div class="small" style="margin:6px 0;word-break:break-all">${esc(it.message)}</div>
-    ${(!it.resolved && it.platform==='zhs' && it.rac)?`
-      <div class="cap-frame-wrap" style="margin:10px 0;border:1px solid var(--stroke);border-radius:10px;overflow:hidden;background:#fff">
-        <div class="row spread" style="padding:6px 10px;background:var(--card,#1c1f24);border-bottom:1px solid var(--stroke)">
-          <span class="small muted">🔒 内嵌验证窗口（已带入 ${accName(it.account)} 登录态）</span>
-          <span class="row" style="gap:6px">
-            <button class="btn sm" onclick="reloadCaptchaFrame(${idx})">↻ 重载</button>
-            <button class="btn sm" onclick="openCaptchaBig(${idx})">⤢ 放大</button>
-          </span></div>
-        <iframe id="capFrame${idx}" src="/proxy/zhs/page?account=${encodeURIComponent(it.account)}&rac=${encodeURIComponent(it.rac)}"
-          style="width:100%;height:420px;border:0;display:block" loading="lazy"></iframe>
-      </div>`:(!it.resolved?`<div style="margin:8px 0"><button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button></div>`:'')}
-    ${it.resolved?'':`<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>
-      <span class="small muted">过完滑块、页面提示验证成功后，再点这个按钮。</span></div>`}
+    ${(!it.resolved && it.platform==='zhs' && it.rac)?`<div id="capBox${idx}" style="margin:10px 0"></div>`:(!it.resolved?`<div style="margin:8px 0"><button class="btn sm" onclick="window.open(${js(it.url)},'_blank')">↗ 打开验证页</button></div>`:'')}
+    ${it.resolved?'':(it.payload?`<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="confirmCaptcha(${js(it.id)})">✓ 确认已过并继续任务</button>
+      <span class="small muted">验证通过后，再点这个按钮。</span></div>`:`<div class="small muted" style="margin-top:8px">（此记录来自课程扫描，没有可续跑的原任务；过完验证码后重新点刷课即可）</div>`)}
     </div>`).join('');
+  for(let i=0;i<items.length;i++){
+    if(items[i] && items[i].platform==='zhs' && items[i].rac && !items[i].resolved){
+      paintCapBox(i);
+      if(CAP_SESSION[items[i].id]){ if(CAP_SESSION[items[i].id].state==='starting') capEnsurePoll(items[i].id,i); }
+      else capRestoreSession(i);
+    }
+  }
 }
-function reloadCaptchaFrame(idx){ const f=document.getElementById('capFrame'+idx); if(f){ f.src=f.src; toast('验证窗口已重载'); } }
-function openCaptchaBig(idx){ const it=CAP_ITEMS[idx]; if(it&&it.rac) window.open('/proxy/zhs/page?account='+encodeURIComponent(it.account)+'&rac='+encodeURIComponent(it.rac),'_blank'); }
+
+// starting 阶段自动轮询后端会话状态（多次点击/并发时第二个请求会立刻回 starting，靠轮询等到截图）。
+function capEnsurePoll(id, idx){
+  if(CAP_POLL[id]) return;
+  CAP_POLL[id]=setInterval(async()=>{
+    const d=await api('/api/captcha/browser/state?id='+encodeURIComponent(id));
+    if(d && d.ok && d.session){
+      CAP_SESSION[id]=d.session;
+      const i=CAP_ITEMS.findIndex(x=>x.id===id);
+      if(i>=0) paintCapBox(i);
+      if(d.session.state!=='starting' && d.session.state!=='clicking'){ clearInterval(CAP_POLL[id]); delete CAP_POLL[id]; }
+    } else { clearInterval(CAP_POLL[id]); delete CAP_POLL[id]; }
+  }, 1500);
+}
+// 页面重新渲染/刷新后，从后端恢复已有会话（比如正在 starting 或已抓到验证码）。
+async function capRestoreSession(idx){
+  const it=CAP_ITEMS[idx]; if(!it || CAP_SESSION[it.id]) return;
+  const d=await api('/api/captcha/browser/state?id='+encodeURIComponent(it.id));
+  if(d && d.ok && d.session){
+    CAP_SESSION[it.id]=d.session; paintCapBox(idx);
+    if(d.session.state==='starting') capEnsurePoll(it.id, idx);
+  }
+}
+
+function paintCapBox(idx){
+  const it=CAP_ITEMS[idx]; if(!it) return;
+  const box=document.getElementById('capBox'+idx); if(!box) return;
+  const s=CAP_SESSION[it.id];
+  if(!s){
+    box.innerHTML='<button class="btn primary" onclick="startCaptchaSession('+idx+')">⚑ 启动验证码</button> <span class="small muted">启动后此处只显示验证码弹窗，按提示点击图片即可</span>';
+    return;
+  }
+  if(s.state==='starting'){ box.innerHTML='<span class="small muted">正在打开刷课页并等待验证码弹窗…（约几秒，自动刷新）</span>'; capEnsurePoll(it.id, idx); return; }
+  if(s.state==='clicking'){ box.innerHTML='<span class="small muted">点击处理中…</span>'; return; }
+  if(s.state==='captcha'){
+    box.innerHTML=`<div class="small" style="margin-bottom:6px">按提示点击图片：<b>${esc(s.prompt||'')}</b></div>
+      <img src="${s.image}" draggable="false" onclick="capImgClick(event,${idx})" style="cursor:crosshair;max-width:100%;display:block;border:1px solid var(--stroke);border-radius:8px;user-select:none">
+      <div class="small muted" style="margin-top:6px">在图上点选对应字母，点完会自动刷新验证码；点错可继续点。</div>`;
+    return;
+  }
+  if(s.state==='passed'){
+    box.innerHTML='<span class="tag ok">✓ 验证通过</span> <span class="small muted">'+esc(s.message||'现在可以点下方「确认已过并继续任务」')+'</span>';
+    return;
+  }
+  if(s.state==='error'){
+    box.innerHTML='<span class="tag err">启动失败</span> <span class="small muted">'+esc(s.message||'')+'</span> <button class="btn sm" onclick="startCaptchaSession('+idx+')">↻ 重试</button>';
+    return;
+  }
+  box.innerHTML='<span class="small muted">'+esc(s.message||s.state||'')+'</span>';
+}
+
+async function startCaptchaSession(idx){
+  const it=CAP_ITEMS[idx]; if(!it) return;
+  CAP_SESSION[it.id]={state:'starting'};
+  paintCapBox(idx);
+  const d=await post('/api/captcha/browser/start',{id:it.id});
+  if(d.session){ CAP_SESSION[it.id]=d.session; }
+  else { CAP_SESSION[it.id]={state:'error',message:d.message||'启动失败'}; }
+  if(d.message && d.ok===false){ toast('启动失败：'+d.message); }
+  paintCapBox(idx);
+  if(CAP_SESSION[it.id] && CAP_SESSION[it.id].state==='starting') capEnsurePoll(it.id, idx);
+}
+
+async function capImgClick(ev, idx){
+  const it=CAP_ITEMS[idx]; if(!it) return;
+  const s=CAP_SESSION[it.id]; if(!s||s.state!=='captcha') return;
+  const img=ev.currentTarget; const r=img.getBoundingClientRect();
+  if(!r.width||!r.height||!img.naturalWidth||!img.naturalHeight) return;
+  const x=(ev.clientX-r.left)*img.naturalWidth/r.width;
+  const y=(ev.clientY-r.top)*img.naturalHeight/r.height;
+  s.state='clicking'; paintCapBox(idx);
+  const d=await post('/api/captcha/browser/click',{id:it.id,x:x,y:y});
+  if(d.session){ CAP_SESSION[it.id]=d.session; }
+  else { s.state='captcha'; toast('点击失败：'+(d.message||'')); }
+  paintCapBox(idx);
+  if(CAP_SESSION[it.id] && CAP_SESSION[it.id].state==='passed'){ toast('验证通过，可点「确认已过并继续任务」'); }
+}
+
 async function confirmCaptcha(id){
-  if(!confirm('确认已在上方内嵌窗口完成滑块验证？确认后原任务会从断点继续运行。')) return;
+  if(!confirm('确认已在验证码窗口完成验证？确认后原任务会从断点继续运行。')) return;
   const d=await post('/api/captcha/confirm',{id});
-  if(d.ok){ toast('已确认，任务 '+d.task_id+' 继续运行'); renderCaptchas(); go('tasks'); }
+  if(d.ok){ toast('已确认，任务 '+d.task_id+' 继续运行'); CAP_SESSION[id]={state:'closed'}; renderCaptchas(); go('tasks'); }
   else toast('操作失败：'+(d.message||''));
 }
 async function clearResolvedCaptchas(){
@@ -1011,7 +1119,7 @@ async function pageBanks(){
     const d=await api(url); const ans=d.answers||{};
     window._BANK_MAP=ans;
     const desc=tab==='manual'?'题库和 AI 都查不到时使用，题干支持关键字匹配。':'AI 答过的题自动落盘，下次直接命中，避免重复付费请求。';
-    const addRow=tab==='manual'?`<div class="row" style="gap:8px;margin:12px 0"><button class="btn primary" onclick="showAddManual()">＋ 新增题目</button><input id="mqT" placeholder="题目（完整或关键字，回车快速添加）" style="flex:2;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><input id="mqA" placeholder="答案（多选：A,B,D）" style="flex:1;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><button class="btn" onclick="saveManual()">快速添加</button></div>`:'';
+    const addRow=tab==='manual'?`<div class="row wrap" style="gap:8px;margin:12px 0"><button class="btn primary" onclick="showAddManual()">＋ 新增题目</button><input id="mqT" placeholder="题目（完整或关键字，回车快速添加）" style="flex:2 1 160px;min-width:0;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><input id="mqA" placeholder="答案（多选：A,B,D）" style="flex:1 1 120px;min-width:0;padding:8px" onkeydown="if(event.key==='Enter')saveManual()"><button class="btn" onclick="saveManual()">快速添加</button></div>`:'';
     $('bankContent').innerHTML=`<div class="desc small muted" style="margin-bottom:10px">${desc}</div>${addRow}
       <div class="row" style="gap:8px;margin-bottom:10px"><input id="bkQ" placeholder="搜索题干/答案" style="flex:1;padding:7px" oninput="renderBankMap()"><span class="small muted" id="bkN"></span></div><div id="bkList"></div>`;
     renderBankMap(tab==='manual');
@@ -1032,7 +1140,7 @@ function renderAllBank(){
   if($('bkN'))$('bkN').textContent=`${out.length} 条`+(q?`（缓存${out.filter(r=>r.lib==='cache').length} / 手动${out.filter(r=>r.lib==='manual').length} / AI${out.filter(r=>r.lib==='ai').length}）`:'');
   const el=$('bkList'); if(!el)return;
   const libTag={cache:'',manual:'ok',ai:'warn'};
-  el.innerHTML=out.length?`<table class="bankTable"><thead><tr><th>题库</th><th>题干</th><th>答案</th><th>题型</th><th></th></tr></thead><tbody>${out.map(r=>`<tr><td><span class="tag ${libTag[r.lib]||''}">${esc(r.libName)}</span></td><td>${esc(r.title)}</td><td>${esc(r.answer)}</td><td class="small muted">${esc(r.qtype||'')}${esc(r.account?' · '+r.account:'')}</td><td><button class="btn sm" onclick="jumpToBankEdit('${r.lib}',${js(r.title)},${js(r.answer)})">编辑</button></td></tr>`).join('')}</tbody></table>`:`<div class="empty">${q?'三个题库中都没有找到':'输入关键字跨三个题库搜索'}</div>`;
+  el.innerHTML=out.length?`<table class="bankTable"><thead><tr><th>题库</th><th>题干</th><th>答案</th><th>题型</th><th></th></tr></thead><tbody>${out.map(r=>`<tr><td data-label="题库"><span class="tag ${libTag[r.lib]||''}">${esc(r.libName)}</span></td><td data-label="题干">${esc(r.title)}</td><td data-label="答案">${esc(r.answer)}</td><td class="small muted" data-label="题型">${esc(r.qtype||'')}${esc(r.account?' · '+r.account:'')}</td><td data-label=""><button class="btn sm" onclick="jumpToBankEdit('${r.lib}',${js(r.title)},${js(r.answer)})">编辑</button></td></tr>`).join('')}</tbody></table>`:`<div class="empty">${q?'三个题库中都没有找到':'输入关键字跨三个题库搜索'}</div>`;
 }
 // 从全部搜索跳到对应题库并定位该条（切 tab 后填入搜索框）。
 function jumpToBankEdit(lib,title,answer){
@@ -1046,7 +1154,7 @@ function renderBankTable(){
   const rows=(window._BANK||[]).filter(r=>(r.title||'').toLowerCase().includes(q)||(r.answer||'').toLowerCase().includes(q));
   if($('bkN'))$('bkN').textContent=`${rows.length} 条`;
   const el=$('bkList'); if(!el)return;
-  el.innerHTML=rows.length?`<table class="bankTable"><thead><tr><th>题干</th><th>答案</th><th>题型</th><th>来源</th><th></th></tr></thead><tbody>${rows.map(r=>{const oi=window._BANK.indexOf(r);return `<tr><td>${esc(r.title)}</td><td>${esc(r.answer)}</td><td><span class="tag">${esc(r.qtype||'—')}</span></td><td class="small muted">${esc(r.account)}</td><td><button class="btn sm" onclick="editCacheBank(${oi})">改</button> <button class="btn sm danger" onclick="delCacheBank(${oi})">删</button></td></tr>`}).join('')}</tbody></table>`:'<div class="empty">暂无缓存</div>';
+  el.innerHTML=rows.length?`<table class="bankTable"><thead><tr><th>题干</th><th>答案</th><th>题型</th><th>来源</th><th></th></tr></thead><tbody>${rows.map(r=>{const oi=window._BANK.indexOf(r);return `<tr><td data-label="题干">${esc(r.title)}</td><td data-label="答案">${esc(r.answer)}</td><td data-label="题型"><span class="tag">${esc(r.qtype||'—')}</span></td><td class="small muted" data-label="来源">${esc(r.account)}</td><td data-label=""><button class="btn sm" onclick="editCacheBank(${oi})">改</button> <button class="btn sm danger" onclick="delCacheBank(${oi})">删</button></td></tr>`}).join('')}</tbody></table>`:'<div class="empty">暂无缓存</div>';
 }
 function renderBankMap(editable){
   const q=($('bkQ')?.value||'').toLowerCase(); const m=window._BANK_MAP||{};
@@ -1123,3 +1231,19 @@ function initTheme(){ const t=localStorage.getItem('ch-theme')||'dark'; document
 $('themeBtn')&&$('themeBtn').addEventListener('click',()=>{ const t=document.documentElement.dataset.theme==='dark'?'light':'dark'; document.documentElement.dataset.theme=t; localStorage.setItem('ch-theme',t); });
 
 initTheme(); refresh();
+
+// 全局轮询待处理验证码：任何页面被 -12 拦截后，侧栏「验证码」角标自动出现；
+// 正在验证码页时，新增待处理项自动刷新列表（无需手动点「刷新列表」）。
+setInterval(async()=>{
+  try{
+    api('/api/health').then(setHealthUI).catch(()=>{});
+    const d=await api('/api/captchas');
+    if(!d || d.ok===false) return;
+    updateCapBadge(d.pending||0);
+    const items=(d.items||[]).filter(x=>!x.resolved);
+    const sig=items.map(x=>x.id+'|'+x.time).join(',');
+    if(current==='captchas'){
+      if(sig!==_capSig){ renderCaptchas(); }
+    } else { _capSig=sig; }
+  }catch(e){}
+}, 3000);

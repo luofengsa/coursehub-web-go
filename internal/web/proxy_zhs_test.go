@@ -65,6 +65,9 @@ func TestZhsProxyRewrite(t *testing.T) {
 	if !strings.Contains(body, "<base href") {
 		t.Fatal("未注入 <base href>")
 	}
+	if !strings.Contains(body, "window.top!==window.self") {
+		t.Fatal("未注入反 frame-busting 脚本，官方 JS 会把页面跳出 iframe")
+	}
 
 	// 抓取一个 JS chunk，确认其可经代理下载（验证码组件依赖这些 chunk 激活）
 	idx := strings.Index(body, "/proxy/zhs/p/")
