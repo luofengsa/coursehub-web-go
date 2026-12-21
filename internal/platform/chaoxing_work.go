@@ -136,24 +136,21 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	if len(questions) == 0 {
 		return true // 无题 = 服务端无需作答
 	}
-	// 查答案：题库 → 手动 → AI。
-	qtype := func(code string) int {
-		switch code {
-		case "0":
-			return 1
-		case "1":
-			return 2
-		case "2":
-			return 3
-		case "3":
-			return 14
-		default:
-			return 1
+	// 取题完成即先推一次初始进度：明确"取题中→共 N 题"，覆盖上一题残留的预览，
+	// 避免界面一直显示旧的"已填答案/第 0/1 题"。
+	if s.preview != nil {
+		initQ := []map[string]interface{}{}
+		for i, q := range questions {
+			initQ = append(initQ, core.M("idx", i+1, "title", q.Title, "answer", "", "status", "取题中"))
 		}
+		s.preview(core.M("title", job.Name, "total", len(questions), "done", 0, "questions", initQ, "phase", "取题中"))
 	}
+	// 查答案：题库 → 手动 → AI。
 	raw := make([]string, len(questions))
 	for i, q := range questions {
-		raw[i] = BankQuery(q.Title, qtype(q.Code), "")
+		if qt := chapterWorkQtype(q.Code); qt >= 0 {
+			raw[i] = BankQuery(q.Title, qt, "")
+		}
 		if raw[i] == "" && s.manual != nil {
 			raw[i] = s.manual.Get(q.Title)
 		}
@@ -177,22 +174,25 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	}
 	if s.preview != nil {
 		pq := []map[string]interface{}{}
+		filled := 0
 		for i, q := range questions {
-			pq = append(pq, core.M("title", q.Title, "answer", raw[i]))
+			status := "已答"
+			if strings.TrimSpace(raw[i]) == "" {
+				status = "无答案"
+			} else {
+				filled++
+			}
+			pq = append(pq, core.M("idx", i+1, "title", q.Title, "answer", raw[i], "status", status))
 		}
-		s.preview(core.M("title", job.Name, "total", len(questions), "questions", pq, "phase", "已填答案"))
+		phase := "已填答案"
+		if filled < len(questions) {
+			phase = fmt.Sprintf("已填 %d/%d，其余无答案", filled, len(questions))
+		}
+		s.preview(core.M("title", job.Name, "total", len(questions), "done", filled, "questions", pq, "phase", phase))
 	}
 	ids := []string{}
 	for i, q := range questions {
-		ans := normalizeWorkAnswer(q.Code, raw[i])
-		if ans == "" {
-			// 题型兜底：判断题(3)用 true（选项 data=true），其它用选项字母 A。
-			if q.Code == "3" {
-				ans = "true"
-			} else {
-				ans = "A"
-			}
-		}
+		ans := chapterWorkFallback(q.Code, normalizeWorkAnswer(q.Code, raw[i]))
 		form.Set("answer"+q.ID, ans)
 		form.Set("answertype"+q.ID, q.Code)
 		ids = append(ids, q.ID)
@@ -233,6 +233,40 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	return core.JBool(core.JObj(core.Parse(resp.Body))["status"]) ||
 		strings.Contains(resp.Body, `"status":true`) || strings.Contains(resp.Body, `"status":1`)
 
+}
+
+// chapterWorkQtype 章节检测题型码 → 题库题型码。-1 表示题库无对应类型（简答题），不查题库只走 AI。
+func chapterWorkQtype(code string) int {
+	switch code {
+	case "0":
+		return 1
+	case "1":
+		return 2
+	case "2":
+		return 3
+	case "3":
+		return 14
+	case "4":
+		return -1
+	default:
+		return 1
+	}
+}
+
+// chapterWorkFallback 答案兜底：判断题用 true，选择题用 A，填空/简答无答案时留空，
+// 不能把简答题硬填成"A"——服务端不接受，会让任务一直卡在提交阶段。
+func chapterWorkFallback(code, ans string) string {
+	if ans != "" {
+		return ans
+	}
+	switch code {
+	case "3":
+		return "true"
+	case "0", "1":
+		return "A"
+	default:
+		return ""
+	}
 }
 
 // normalizeWorkAnswer 把题库/AI 返回的答案归一为章节检测服务端接受的取值。
