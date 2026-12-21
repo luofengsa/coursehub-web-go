@@ -76,7 +76,7 @@ func NewServer(root string) *Server {
 	dataDir := filepath.Join(root, "web-data")
 	s := &Server{
 		root: root, profiles: core.NewProfiles(root),
-		queue:  core.NewTaskQueueWithPersist(4, filepath.Join(dataDir, "tasks.json")),
+		queue:  core.NewTaskQueueWithPersist(1, filepath.Join(dataDir, "tasks.json")),
 		config: core.GlobalConfig(root), manual: core.NewManualBank(root), aiBank: core.NewAiBank(root),
 		mistakeStore: core.NewMistakeStore(root),
 		logs:         []map[string]interface{}{}, webDataDir: dataDir,
@@ -352,7 +352,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			out = core.M("count", len(outMaps), "items", outMaps, "cached", false)
 		case "/api/tasks":
-			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(), "concurrency", s.queue.Concurrency())
+			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
+				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
 		case "/api/tasks/get":
 			out = s.queue.Get(q.Get("id"))
 			if out == nil {
@@ -942,10 +943,9 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 			return "", err
 		}
 	}
-	acc := core.JStr(payload, "account")
-	if action == "brush" && core.JStr(payload, "platform") == "zhs" && s.zhsBrushBusy(acc) {
-		return "", fmt.Errorf("该账号已有智慧树/知到刷课任务在运行；请等当前任务结束后再继续")
-	}
+	// 账号为空时按当前档案入队，确保队列按同一账号串行；不同账号互不占槽位。
+	acc := s.resolveAccount(core.JStr(payload, "account"))
+	payload["account"] = acc
 	if name == "" {
 		name = core.JStr(payload, "name")
 	}
@@ -971,30 +971,6 @@ func (s *Server) zhsBrushLock(slug string) *sync.Mutex {
 		s.zhsBrushLocks[slug] = lk
 	}
 	return lk
-}
-
-// zhsBrushBusy 判断指定账号是否已有运行/排队的智慧树刷课任务。
-// 智慧树同账号多开令牌互斥（协议实测 -j2 四分钟触发 -12），必须串行。
-func (s *Server) zhsBrushBusy(acc string) bool {
-	slug := s.resolveAccount(acc)
-	for _, t := range s.queue.List("") {
-		st := core.JStr(t, "status")
-		if st != "queued" && st != "running" || core.JStr(t, "type") != "brush" {
-			continue
-		}
-		// 只限制智慧树的 brush：payload 带 platform=zhs 才算；空/其它平台不拦。
-		if pv, ok := t["payload"].(map[string]interface{}); ok {
-			if core.JStr(pv, "platform") != "zhs" {
-				continue
-			}
-		} else {
-			continue
-		}
-		if s.resolveAccount(core.JStr(t, "account")) == slug {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) accountList() []map[string]interface{} {

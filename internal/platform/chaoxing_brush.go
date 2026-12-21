@@ -408,9 +408,6 @@ func (r *cxRateLimiter) limit(minMS, maxMS int) {
 	}
 }
 
-var cxVideoLimiter = newCxRateLimiter(2000) // video_log_limiter=RateLimiter(2)
-var cxJobLimiter = newCxRateLimiter(200)    // rate_limiter=RateLimiter(0.5)，其他接口较松
-
 // videoProgressLog 对齐 chaoxing video_progress_log：
 // GET https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/{cpi}/{dtoken}
 // params: clazzId, playingTime, duration, clipTime=0_{duration}, objectId, otherInfo,
@@ -420,7 +417,7 @@ var cxJobLimiter = newCxRateLimiter(200)    // rate_limiter=RateLimiter(0.5)，�
 // 附加：videoFaceCaptureEnc/attDuration/attDurationEnc + 本轮复核的风控字段（有值才带）。
 func (s *Chaoxing) videoProgressLog(job cxJob, course courseInfo, dtoken string,
 	duration, playingTime int64, mediaType string, headers map[string]string, isdrag int) (bool, int) {
-	cxVideoLimiter.limit(0, 2000)
+	s.videoLimiter.limit(0, 2000)
 	// clipTime 对齐官方 MoocPlayer(startTime/endTime)，enc 用同一 clipTime 动态签。
 	clipTime := cxClipTime(job, duration)
 	enc := cxEnc(course.ClazzID, s.getUID(), job.JobID, job.ObjectID, playingTime, duration, clipTime)
@@ -479,7 +476,7 @@ func (s *Chaoxing) videoProgressLog(job cxJob, course courseInfo, dtoken string,
 				}
 			}
 			// 对齐 chaoxing perform_request：检测验证码后带原参数重试一次。
-			cxVideoLimiter.limit(500, 2000)
+			s.videoLimiter.limit(500, 2000)
 			qq.Set("_t", strconv.FormatInt(time.Now().UnixMilli(), 10))
 			u = "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + course.CPI + "/" + dtoken + "?" + qq.Encode()
 			resp2, err2 := s.http.Get(u, headers)
@@ -875,12 +872,12 @@ func (s *Chaoxing) studyEmptypage(course courseInfo, chapterID, title string) St
 	return resSuccess
 }
 
-// processChapter 对齐 chaoxing process_chapter：限速 + 5 线程并发处理 job，任一失败即 ERROR。
+// processChapter 对齐 chaoxing process_chapter：限速 + 按设置线程数并发处理 job，任一失败即 ERROR。
 func (s *Chaoxing) processChapter(course courseInfo, p cxPoint, speed float64) StudyResult {
 	if s.cancelled() {
 		return resForbidden
 	}
-	cxJobLimiter.limit(0, 200) // random_time=True, random_min=0, random_max=0.2
+	s.jobLimiter.limit(0, 200) // random_time=True, random_min=0, random_max=0.2
 	jobs, ji := s.getJobs(course.CourseID, course.ClazzID, course.CPI, p.ID)
 	if s.cancelled() {
 		return resForbidden
@@ -895,8 +892,7 @@ func (s *Chaoxing) processChapter(course courseInfo, p cxPoint, speed float64) S
 	if len(jobs) == 0 {
 		return resSuccess
 	}
-	const maxWorkers = 5
-	sem := make(chan struct{}, maxWorkers)
+	sem := make(chan struct{}, s.chapterJobs())
 	results := make([]StudyResult, len(jobs))
 	var wg sync.WaitGroup
 	for i, j := range jobs {

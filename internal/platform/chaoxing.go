@@ -32,22 +32,40 @@ const (
 
 // Chaoxing 学习通服务。
 type Chaoxing struct {
-	slug      string
-	stateDir  string // 若由 web 适配层传绝对路径，直接写到该目录
-	http      *core.Http
-	ai        *AiAnswerClient                                      // AI 答题（可选）
-	manual    *core.ManualBank                                     // 手动题库（可选）
-	preview   func(map[string]interface{})                         // 答题预览回调（可选）
-	captcha   *CxCaptcha                                           // 验证码通关（可选）
-	videoSink func(name string, pct float64, played, duration int) // 视频进度回调（可选）
-	stop      func() bool                                          // 任务取消探测（可选，web 层绑定 task.Cancelled）
-	event     EventSink                                            // 结构化任务事件（→ 任务动态）
-	stealth   *core.Stealth                                        // 防风控：休息/夜间暂停/限速
-	mistakes  *core.MistakeStore                                   // 错题本
+	slug         string
+	stateDir     string // 若由 web 适配层传绝对路径，直接写到该目录
+	http         *core.Http
+	ai           *AiAnswerClient                                      // AI 答题（可选）
+	manual       *core.ManualBank                                     // 手动题库（可选）
+	preview      func(map[string]interface{})                         // 答题预览回调（可选）
+	captcha      *CxCaptcha                                           // 验证码通关（可选）
+	videoSink    func(name string, pct float64, played, duration int) // 视频进度回调（可选）
+	stop         func() bool                                          // 任务取消探测（可选，web 层绑定 task.Cancelled）
+	event        EventSink                                            // 结构化任务事件（→ 任务动态）
+	stealth      *core.Stealth                                        // 防风控：休息/夜间暂停/限速
+	mistakes     *core.MistakeStore                                   // 错题本
+	jobs         int                                                  // 单账号章节内任务点并发（plats.chaoxing_jobs）
+	videoLimiter cxRateLimiter                                        // 单账号视频上报限速（账号间隔离）
+	jobLimiter   cxRateLimiter                                        // 单账号任务点限速（账号间隔离）
 }
 
 // SetStop 注入取消探测回调：返回 true 时刷课循环尽快退出，避免长视频无法取消。
 func (s *Chaoxing) SetStop(stop func() bool) { s.stop = stop }
+
+// SetJobs 设置单账号章节内任务点并发数（来自设置页“线程数”）。
+func (s *Chaoxing) SetJobs(n int) {
+	if n < 1 {
+		n = 1
+	}
+	s.jobs = n
+}
+
+func (s *Chaoxing) chapterJobs() int {
+	if s.jobs < 1 {
+		return 5 // 未注入设置时的旧行为兜底
+	}
+	return s.jobs
+}
 
 // cancelled 统一探测取消信号。
 func (s *Chaoxing) cancelled() bool { return s.stop != nil && s.stop() }
@@ -60,7 +78,10 @@ func NewChaoxing(slug string) *Chaoxing {
 		dir = slug
 		slug = filepath.Base(filepath.Dir(slug))
 	}
-	s := &Chaoxing{slug: slug, stateDir: dir, http: core.NewHttp()}
+	s := &Chaoxing{
+		slug: slug, stateDir: dir, http: core.NewHttp(),
+		videoLimiter: newCxRateLimiter(2000), jobLimiter: newCxRateLimiter(200),
+	}
 	for k, v := range cxBrowserHeaders {
 		s.http.SetDefaultHeader(k, v)
 	}

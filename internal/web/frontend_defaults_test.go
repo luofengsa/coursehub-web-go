@@ -21,6 +21,10 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"getFilter('cUndone','1')",
 		"getFilter('hUndone','1')",
 		"/api/courses?platform=${plat}&deep=1",
+		"单账号并发 ${d.concurrency} · 账号间不限",
+		"cancelSelectedTasks()",
+		"每门课提交为独立任务",
+		"keys:[r.key]",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

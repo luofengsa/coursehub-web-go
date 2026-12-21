@@ -537,25 +537,19 @@ async function queueBrush(plat,key,name,account){
   if(d.task_id){ toast('已加入队列：'+d.task_id); go('tasks'); }
   else toast(d.error||'提交失败');
 }
-// 批量刷课：按 (account, platform) 分组提交，每组一个任务；不同账号/平台并行且互不串号。
+// 批量刷课：每门课提交为独立任务，可逐门取消；同账号由队列串行，不同账号互不阻塞。
 async function queueBrushBatch(){
   const idxs=[...document.querySelectorAll('.cchk:checked')].map(c=>Number(c.value));
   if(!idxs.length){ toast('请先勾选课程'); return; }
   const picked=idxs.map(i=>COURSE_ROWS[i]).filter(Boolean).filter(brushable);
-  const groups=Object.create(null);
-  picked.forEach(r=>{
-    const acc=r.account||pageAcc('courses')||'';
-    const k=acc+'|'+(r.platform||'');
-    (groups[k]=groups[k]||{acc,plat:r.platform||'',rows:[]}).rows.push(r);
-  });
   let ok=0; const errs=[];
-  for(const g of Object.values(groups)){
-    const keys=[...new Set(g.rows.map(r=>r.key))];
-    const name='批量刷课 '+keys.length+' 门'+(g.acc?' · '+g.acc:'');
-    const d=await post('/api/tasks/submit',{action:'brush',name,platform:g.plat,keys,account:g.acc});
+  // 每门课提交为独立任务：队列可逐门取消，同账号由队列串行，不同账号互不阻塞。
+  for(const r of picked){
+    const acc=r.account||pageAcc('courses')||'';
+    const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+r.name,platform:r.platform,keys:[r.key],account:acc});
     if(d.task_id) ok++; else errs.push(d.error||'提交失败');
   }
-  if(ok){ toast(`已加入队列 ${ok} 个任务`+(errs.length?'；'+errs.length+' 组被拒：'+errs[0]:'')); go('tasks'); }
+  if(ok){ toast(`已加入队列 ${ok} 个任务`+(errs.length?'；'+errs.length+' 门被拒：'+errs[0]:'')); go('tasks'); }
   else toast(errs[0]||'提交失败');
 }
 
@@ -663,8 +657,10 @@ async function doHomework(){
 }
 
 /* ---------- 队列池 ---------- */
+let TASK_SELECTED=new Set();
 async function pageTasks(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button><button class="btn sm danger" onclick="clearFinishedTasks()">清除已完成</button></div><div id="tList"></div></div>`;
+  TASK_SELECTED=new Set();
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button><button class="btn sm danger" onclick="cancelSelectedTasks()">取消选中</button><button class="btn sm danger" onclick="clearFinishedTasks()">清除已完成</button></div><div id="tList"></div></div>`;
   renderTasks();
   if(window._taskTimer) clearInterval(window._taskTimer);
   window._taskTimer=setInterval(()=>{ if(current==='tasks') renderTasks(); },1500);
@@ -672,12 +668,15 @@ async function pageTasks(){
 async function renderTasks(){
   const d=await api('/api/tasks'); const rows=d.items||[]; const s=d.stats||{};
   if(!$('tStats')) return;
-  $('tStats').textContent=`并发 ${d.concurrency} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
-  if(!rows.length){ if($('tList').dataset.empty!=='1'){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; $('tList').dataset.empty='1'; } return; }
+  const scope=d.concurrency_scope==='per_account'?`单账号并发 ${d.concurrency} · 账号间不限`:`并发 ${d.concurrency}`;
+  $('tStats').textContent=`${scope} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
+  if(!rows.length){ TASK_SELECTED.clear(); if($('tList').dataset.empty!=='1'){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; $('tList').dataset.empty='1'; } return; }
   // 时间倒序（新任务在上面）+ 按 id 稳定复用行，避免乱序跳动。
   rows.sort((a,b)=>(b.created||0)-(a.created||0) || String(b.id||'').localeCompare(String(a.id||'')));
+  const activeIds=rows.filter(t=>['queued','running'].includes(t.status)).map(t=>String(t.id||''));
+  [...TASK_SELECTED].forEach(id=>{ if(!activeIds.includes(id)) TASK_SELECTED.delete(id); });
   if($('tList').dataset.empty==='1' || !$('tList').querySelector('table')){
-    $('tList').innerHTML='<table class="taskTable"><thead><tr><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态 / 详情</th><th>操作</th></tr></thead><tbody></tbody></table>';
+    $('tList').innerHTML='<table class="taskTable"><thead><tr><th><input type="checkbox" id="tAll" aria-label="全选活跃任务" onchange="toggleAllTasks(this.checked)"></th><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态 / 详情</th><th>操作</th></tr></thead><tbody></tbody></table>';
     $('tList').dataset.empty='0';
   }
   const tb=$('tList').querySelector('tbody');
@@ -689,16 +688,32 @@ async function renderTasks(){
     if(!tr){ tr=document.createElement('tr'); tr.dataset.tid=tid; tb.appendChild(tr); }
     const st=t.status, pct=t.progress||0;
     const stTag=`<span class="tag ${st==='done'?'ok':st==='failed'?'err':st==='running'?'hi':''}">${esc(st)}</span>`;
-    tr.innerHTML=`<td class="tt-name" title="${esc(t.name||'')}">${esc(t.name||'')}</td>
+    const active=['queued','running'].includes(st);
+    tr.innerHTML=`<td class="t-pick" data-label="选择"><input type="checkbox" class="tck" aria-label="选择任务" value="${esc(tid)}" ${TASK_SELECTED.has(tid)?'checked':''} ${active?'':'disabled'} onchange="toggleTaskSelected(this.value,this.checked)"></td>
+     <td class="tt-name" title="${esc(t.name||'')}">${esc(t.name||'')}</td>
      <td data-label="类型"><span class="tag">${esc(t.type||t.action||'-')}</span></td>
      <td class="muted tt-acc" data-label="账号">${esc(t.account||'当前')}</td>
      <td class="tt-prog" data-label="进度"><div class="row"><div class="bar" style="flex:1"><i style="width:${pct}%"></i></div><span class="small muted">${pct}%</span></div></td>
      <td class="tt-detail" data-label="状态">${stTag}<div class="small muted tt-msg" title="${esc(t.message||'')}">${esc(t.message||'')}</div></td>
-     <td class="tt-act" data-label="">${['queued','running'].includes(st)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
+     <td class="tt-act" data-label="">${active?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
     if(tb.children[i]!==tr) tb.insertBefore(tr,tb.children[i]||null);
   });
+  const all=$('tAll'); if(all) all.checked=activeIds.length>0 && activeIds.every(id=>TASK_SELECTED.has(id));
 }
-async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已取消'); refresh(); }
+function toggleTaskSelected(id, checked){ if(checked) TASK_SELECTED.add(String(id)); else TASK_SELECTED.delete(String(id)); }
+function toggleAllTasks(checked){
+  document.querySelectorAll('.tck:not(:disabled)').forEach(c=>{ if(checked) TASK_SELECTED.add(String(c.value)); else TASK_SELECTED.delete(String(c.value)); c.checked=checked; });
+}
+async function cancelTask(id){ TASK_SELECTED.delete(String(id)); await post('/api/tasks/cancel',{id}); toast('已取消'); renderTasks(); }
+async function cancelSelectedTasks(){
+  const ids=[...TASK_SELECTED];
+  if(!ids.length){ toast('请先勾选要取消的任务'); return; }
+  let ok=0;
+  for(const id of ids){ const d=await post('/api/tasks/cancel',{id}); if(d.ok) ok++; }
+  TASK_SELECTED.clear();
+  toast(`已取消 ${ok} 个任务`);
+  renderTasks();
+}
 async function clearFinishedTasks(){
   if(!confirm('清除所有已完成/失败/已取消的任务记录？运行中和排队中的任务不受影响。')) return;
   const d=await post('/api/tasks/clear',{});
@@ -976,7 +991,7 @@ const CFG_DESC={
   learn_optional:'知到是否学习"可选任务"章节。',
   video_threshold:'AI 视频判定阈值(百分比)，低于该值视为需刷。',
   icve_jobs:'智慧职教并发数。', icve_speed:'智慧职教倍速（锁定 1.0 防风控）。',
-  chaoxing_jobs:'学习通并发课程数（章节内任务点另由线程控制）。', chaoxing_speed:'学习通倍速（锁定 1.0；学习通靠多线程提速，不建议倍速）。',
+  chaoxing_jobs:'学习通单账号并发线程数（章节内任务点按此线程数并发）。', chaoxing_speed:'学习通倍速（锁定 1.0；学习通靠多线程提速，不建议倍速）。',
   adaptive:'是否按响应情况自动调整请求速率，降低风控概率。',
   rest_every:'每刷 N 个章节休息一次，0=不休息。', rest_seconds:'每次休息的随机秒数区间，如 15-30。',
   night_off:'夜间暂停刷课。', night_from:'夜间暂停起始小时(0-23)。', night_to:'夜间暂停结束小时(0-23)。',
