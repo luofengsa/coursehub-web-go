@@ -29,8 +29,11 @@ func TestLiveProbeChapterWork(t *testing.T) {
 	if st := s.VerifyLogin(); st != "VALID" {
 		t.Fatalf("登录态=%s", st)
 	}
-	// 大学生职业生涯规划：有 workid 章节检测
-	courseID, clazzID, cpi := "266911718", "154758997", "567513437"
+	// 目标课程由环境变量提供，避免在仓库中保留真实课程 ID。
+	courseID, clazzID, cpi := os.Getenv("CX_WORK_COURSE_ID"), os.Getenv("CX_WORK_CLASS_ID"), os.Getenv("CX_WORK_CPI")
+	if courseID == "" || clazzID == "" || cpi == "" {
+		t.Skip("设置 CX_WORK_COURSE_ID/CX_WORK_CLASS_ID/CX_WORK_CPI 后启用")
+	}
 	points, err := s.cxPoints(courseID, clazzID, cpi)
 	if err != nil || len(points) == 0 {
 		t.Fatalf("cxPoints 失败: %v", err)

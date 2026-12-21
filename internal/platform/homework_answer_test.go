@@ -9,9 +9,9 @@ import (
 )
 
 // TestHomeworkAnswerJSON 验证多选/填空/含引号答案都序列化为合法 JSON 字符串，
-// 防止再次出现 "answer":482686805,482686813 这种非法 JSON。
+// 防止再次出现 "answer":100001,100002 这种非法 JSON。
 func TestHomeworkAnswerJSON(t *testing.T) {
-	cases := []string{"482686805,482686813", "正确", `带"引号"的答案`, "A,B,C"}
+	cases := []string{"100001,100002", "正确", `带"引号"的答案`, "A,B,C"}
 	for _, in := range cases {
 		got := homeworkAnswerJSON(in)
 		var s string

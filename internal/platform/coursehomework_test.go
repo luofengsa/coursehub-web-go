@@ -3,13 +3,8 @@
 
 package platform
 
-import (
-	"os"
-	"strings"
-	"testing"
-)
+import "testing"
 
-// TestParseHwQuestionsRealDump 用真实答题页 HTML 验证解析：26 道单选题、题干/选项/题型正确。
 func TestNormalizeWorkAnswer(t *testing.T) {
 	cases := []struct{ code, in, want string }{
 		{"3", "对", "true"}, {"3", "正确", "true"}, {"3", "true", "true"},
@@ -27,34 +22,46 @@ func TestNormalizeWorkAnswer(t *testing.T) {
 	}
 }
 
-func TestParseHwQuestionsRealDump(t *testing.T) {
-	b, err := os.ReadFile("hw_task_dump.html")
-	if err != nil {
-		t.Skip("无 hw_task_dump.html（真实抓取样本），跳过")
-	}
-	qs := parseHwQuestions(string(b))
-	if len(qs) != 26 {
-		t.Fatalf("题目数 = %d, want 26", len(qs))
+// TestParseHwQuestionsSynthetic 用合成 HTML 验证课程作业题干、题型与选项解析，不依赖真实抓取样本。
+func TestParseHwQuestionsSynthetic(t *testing.T) {
+	page := `<div class="questionLi singleQuesId" id="question100001" data="100001">
+	  <h3 class="mark_name">1.<span>(单选题, 5分)</span>测试题干</h3>
+	  <input type="hidden" name="answertype100001" value="0">
+	  <input type="hidden" name="answer100001" value="">
+	  <div role="radio" aria-label='A 选项一' qid="100001" qtype="0"></div>
+	  <div role="radio" aria-label='B 选项二' qid="100001" qtype="0"></div>
+	  <div role="radio" aria-label='C 选项三' qid="100001" qtype="0"></div>
+	  <div role="radio" aria-label='D 选项四' qid="100001" qtype="0"></div>
+	</div>
+	<div class="questionLi" id="question100002" data="100002">
+	  <h3 class="mark_name">2.<span>(多选题, 5分)</span>测试多选题</h3>
+	  <input type="hidden" name="answertype100002" value="1">
+	  <div role="checkbox" aria-label='A 选项甲' qid="100002" qtype="1"></div>
+	  <div role="checkbox" aria-label='B 选项乙' qid="100002" qtype="1"></div>
+	</div>`
+	qs := parseHwQuestions(page)
+	if len(qs) != 2 {
+		t.Fatalf("题目数 = %d, want 2", len(qs))
 	}
 	q := qs[0]
-	if q.id != "405981917" {
+	if q.id != "100001" || q.code != "0" {
 		t.Fatalf("第一题 id = %q", q.id)
 	}
-	if q.code != "0" {
-		t.Fatalf("第一题题型 = %q, want 0(单选)", q.code)
-	}
-	if !strings.Contains(q.title, "自然语言处理") {
+	if q.title != "测试题干" {
 		t.Fatalf("题干解析错误：%q", q.title)
 	}
 	if len(q.opts) != 4 {
 		t.Fatalf("选项数 = %d, want 4: %v", len(q.opts), q.opts)
 	}
-	got := normalizeHwAnswer(q, "感知智能")
+	got := normalizeHwAnswer(q, "选项一")
 	if got != "A" {
 		t.Fatalf("选项文本归一 = %q, want A（opts=%v）", got, q.opts)
 	}
 	got = normalizeHwAnswer(q, "B")
 	if got != "B" {
 		t.Fatalf("选项字母归一 = %q, want B", got)
+	}
+	if q2 := qs[1]; q2.id != "100002" || q2.code != "1" || q2.title != "测试多选题" || len(q2.opts) != 2 {
+		t.Fatalf("第二题解析错误：%+v", q2)
 	}
 }

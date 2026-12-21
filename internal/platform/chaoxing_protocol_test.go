@@ -96,11 +96,11 @@ func TestVideoProgressRiskFields(t *testing.T) {
 	}
 }
 
-// TestCxEncOfficialVector 用协议总档「视频上报契约」的向量结构校验签名（脱敏后uid用占位值）。
-// [156718205][TESTUID123456][1630205215953644][0dd2bf49443c19530cb7a010c8777293][300000][d_yHJ!$pdA~5][341000][0_341]
+// TestCxEncOfficialVector 用协议约定的签名向量结构校验签名（全部为合成占位值）。
+// [100000001][TESTUID123456][2000000000000001][TEST_OBJECT_0001][300000][d_yHJ!$pdA~5][341000][0_341]
 func TestCxEncOfficialVector(t *testing.T) {
-	got := cxEnc("156718205", "TESTUID123456", "1630205215953644", "0dd2bf49443c19530cb7a010c8777293", 300, 341, "0_341")
-	want := "2d5021be15b1019b134c462badb1249d"
+	got := cxEnc("100000001", "TESTUID123456", "2000000000000001", "TEST_OBJECT_0001", 300, 341, "0_341")
+	want := "99214fdcd73a60ff46f8d06f374c2d7d"
 	if got != want {
 		t.Fatalf("cxEnc official vector = %q, want %q", got, want)
 	}
@@ -108,9 +108,9 @@ func TestCxEncOfficialVector(t *testing.T) {
 
 // TestExtractMArgBraceBalance 覆盖协议 §8.2⑤：mArg 首个是空串、JSON 内含 "};" 时不能提前截断，且保留 name 空格。
 func TestExtractMArgBraceBalance(t *testing.T) {
-	page := `<script>mArg = ""; var x = 1; mArg = {"defaults":{"isFiled":0,"state":0,"knowledgeid":"1261604281"},` +
-		`"attachments":[{"type":"document","jobid":"1602382379304255","jtoken":"abc",` +
-		`"property":{"name":"第1章 Python 概述","otherInfo":"nodeId_1-cpi_2&courseId=3"},"note":"}; trap"}]}; uParse(mArg);</script>`
+	page := `<script>mArg = ""; var x = 1; mArg = {"defaults":{"isFiled":0,"state":0,"knowledgeid":"1000001"},` +
+		`"attachments":[{"type":"document","jobid":"2000000000000001","jtoken":"test-token",` +
+		`"property":{"name":"第1章 测试章节","otherInfo":"nodeId_1-cpi_2&courseId=3"},"note":"}; trap"}]}; uParse(mArg);</script>`
 	m := extractMArg(page)
 	if len(m) == 0 {
 		t.Fatal("extractMArg returned empty; brace balance failed")
@@ -120,11 +120,11 @@ func TestExtractMArgBraceBalance(t *testing.T) {
 		t.Fatalf("attachments len = %d, want 1", len(atts))
 	}
 	def := core.JObj(m["defaults"])
-	if got := core.JStr(def, "knowledgeid"); got != "1261604281" {
+	if got := core.JStr(def, "knowledgeid"); got != "1000001" {
 		t.Fatalf("defaults.knowledgeid = %q", got)
 	}
 	p := core.JObj(core.JObj(atts[0])["property"])
-	if got := core.JStr(p, "name"); got != "第1章 Python 概述" {
+	if got := core.JStr(p, "name"); got != "第1章 测试章节" {
 		t.Fatalf("name space destroyed / truncated: %q", got)
 	}
 }
@@ -204,12 +204,12 @@ func TestChapterFinished(t *testing.T) {
 func TestProcessAttachmentCardsDocumentWithNullJob(t *testing.T) {
 	card := map[string]interface{}{
 		"type":      "document",
-		"jobid":     "1746450470711438",
-		"jtoken":    "945c63c4f58f220966d1fa24898bfdfd",
-		"otherInfo": "nodeId_1243957575-cpi_567513437",
+		"jobid":     "2000000000000001",
+		"jtoken":    "test-jtoken",
+		"otherInfo": "nodeId_2000001-cpi_1000001",
 		"property": map[string]interface{}{
-			"jobid": "1746450470711438", "_jobid": "1746450470711438",
-			"objectid": "72acfc97b20269c5e1cd0aca5957c9e5", "name": "任务2 PyCharm开发环境配置.pptx",
+			"jobid": "2000000000000001", "_jobid": "2000000000000001",
+			"objectid": "test-object-0001", "name": "测试文档.pptx",
 		},
 		// 注意：无 "job" 键（等价于 job=null）
 	}
@@ -220,7 +220,7 @@ func TestProcessAttachmentCardsDocumentWithNullJob(t *testing.T) {
 	if jobs[0].Type != "document" {
 		t.Fatalf("job type = %q, want document（不应误判 read）", jobs[0].Type)
 	}
-	if jobs[0].JobID != "1746450470711438" || jobs[0].JToken == "" {
+	if jobs[0].JobID != "2000000000000001" || jobs[0].JToken == "" {
 		t.Fatalf("jobid/jtoken 未取到顶层值：jobid=%q jtoken=%q", jobs[0].JobID, jobs[0].JToken)
 	}
 }

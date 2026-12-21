@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,14 @@ import (
 // 3) 验证码组件容器 captchaYidun 保留
 // 4) 账号出现在代理路径中（相对资源不丢账号）
 func TestZhsProxyRewrite(t *testing.T) {
+	if os.Getenv("ZHS_PROXY_LIVE") != "1" {
+		t.Skip("设置 ZHS_PROXY_LIVE=1 启用真实智慧树播放页代理测试")
+	}
+	account := strings.TrimSpace(os.Getenv("ZHS_PROXY_ACCOUNT"))
+	if account == "" {
+		account = "test-account"
+	}
+	escapedAccount := url.PathEscape(account)
 	root, _ := filepath.Abs(filepath.Join("..", ".."))
 	srv := NewServer(root)
 	// 不调用 Wire：本测试只验证代理 HTTP 层，避免触碰真实任务队列/登录扫描。
@@ -27,7 +36,7 @@ func TestZhsProxyRewrite(t *testing.T) {
 	var h http.Handler = mux
 
 	// 通过 page 入口触发 gologin + 302 到 path 式代理页
-	req := httptest.NewRequest("GET", "/proxy/zhs/page?account="+url.QueryEscape("陆泽晨")+"&rac=TEST123", nil)
+	req := httptest.NewRequest("GET", "/proxy/zhs/page?account="+url.QueryEscape(account)+"&rac=TEST123", nil)
 	req.Host = "localhost:8090"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -39,12 +48,12 @@ func TestZhsProxyRewrite(t *testing.T) {
 	if !strings.Contains(loc, "/proxy/zhs/p/") {
 		t.Fatalf("重定向未指向路径式代理: %s", loc)
 	}
-	if !strings.Contains(loc, url.PathEscape("陆泽晨")) {
+	if !strings.Contains(loc, escapedAccount) {
 		t.Fatalf("重定向路径缺少账号: %s", loc)
 	}
 
 	// 直接请求真实播放页经 path 代理
-	req2 := httptest.NewRequest("GET", "/proxy/zhs/p/陆泽晨/studyh5.zhihuishu.com/videoStudy.html", nil)
+	req2 := httptest.NewRequest("GET", "/proxy/zhs/p/"+escapedAccount+"/studyh5.zhihuishu.com/videoStudy.html", nil)
 	req2.Host = "localhost:8090"
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
@@ -85,7 +94,7 @@ func TestZhsProxyRewrite(t *testing.T) {
 	}
 
 	// 关键：验证码核心 JS 内的绝对域名必须被改写，否则滑块请求会绕过代理触发 CORS。
-	capPath := "/proxy/zhs/p/" + url.PathEscape("陆泽晨") + "/captcha.253.com/Captcha.js"
+	capPath := "/proxy/zhs/p/" + escapedAccount + "/captcha.253.com/Captcha.js"
 	req3 := httptest.NewRequest("GET", capPath, nil)
 	req3.Host = "localhost:8090"
 	rec3 := httptest.NewRecorder()

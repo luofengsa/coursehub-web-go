@@ -48,7 +48,7 @@ func TestLiveSubmitOneHomework(t *testing.T) {
 	hw := core.HomeworkItem{
 		Platform: "chaoxing",
 		Key:      "cxhw:" + pv.Get("courseId") + ":" + pv.Get("workId"),
-		Name:     "真实作业提交测试",
+		Name:     "作业提交测试",
 		Extra: map[string]string{
 			"url": hwURL, "courseId": pv.Get("courseId"), "clazzId": pv.Get("classId"),
 			"cpi": pv.Get("cpi"), "workId": pv.Get("workId"), "answerId": pv.Get("answerId"), "enc": pv.Get("enc"),
