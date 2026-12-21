@@ -28,6 +28,8 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"captchaAutoResumed",
 		"已在其他浏览器/APP完成验证",
 		"验证通过 · 已自动续刷",
+		"Number(s.progress)||0",
+		"transition:width .25s ease",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

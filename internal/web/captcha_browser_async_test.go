@@ -38,4 +38,7 @@ func TestCaptchaStartReturnsImmediately(t *testing.T) {
 	if stage, _ := sess["stage"].(string); stage == "" {
 		t.Fatal("Start 应带阶段文案供前端显示进度")
 	}
+	if p, ok := sess["progress"].(int); !ok || p <= 0 || p > 100 {
+		t.Fatalf("Start 应带 0-100 的初始进度，实际 %#v", sess["progress"])
+	}
 }

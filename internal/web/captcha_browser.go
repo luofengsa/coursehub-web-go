@@ -40,6 +40,7 @@ type capBrowserSession struct {
 	state       string // starting | captcha | passed | error | closed
 	message     string
 	stage       string // 当前阶段文案，供前端实时显示进度
+	progress    int    // 启动进度 0-100，前端用进度条显示
 	taskID      string // 验证通过后自动续跑生成的任务 ID
 	autoResumed bool
 	prompt      string
@@ -62,7 +63,7 @@ func (s *capBrowserSession) snapshot() map[string]interface{} {
 	defer s.mu.Unlock()
 	m := map[string]interface{}{
 		"id": s.id, "state": s.state, "message": s.message, "prompt": s.prompt,
-		"updatedAt": s.updated, "stage": s.stage,
+		"updatedAt": s.updated, "stage": s.stage, "progress": s.progress,
 		"taskId": s.taskID, "autoResumed": s.autoResumed,
 	}
 	if len(s.shot) > 0 && s.state == "captcha" {
@@ -195,7 +196,7 @@ func (m *CaptchaBrowserMgr) Start(itemID string) (map[string]interface{}, error)
 	name := fmt.Sprintf("chcap%d", m.seq)
 	sess := &capBrowserSession{
 		id: itemID, account: item.Account, rac: item.Rac,
-		ns: "chcap", name: name, state: "starting", stage: "正在启动浏览器…", updated: time.Now().UnixMilli(),
+		ns: "chcap", name: name, state: "starting", stage: "正在启动浏览器…", progress: 5, updated: time.Now().UnixMilli(),
 	}
 	m.sessions[itemID] = sess
 	m.mu.Unlock()
@@ -216,31 +217,32 @@ func (m *CaptchaBrowserMgr) Start(itemID string) (map[string]interface{}, error)
 
 func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 	r := abRunner{ns: sess.ns, sess: sess.name}
-	setStage := func(s string) {
+	setStage := func(s string, p int) {
 		sess.mu.Lock()
 		sess.stage = s
+		sess.progress = p
 		sess.updated = time.Now().UnixMilli()
 		sess.mu.Unlock()
 	}
 	// 先清掉同名旧会话（可能上次失败留下）。
 	_, _ = r.run(10*time.Second, "close")
 
-	setStage("正在读取登录态…")
+	setStage("正在读取登录态…", 15)
 	cookies, err := readAccountCookieList(m.server, sess.account)
 	if err != nil {
 		return err
 	}
 	// 一次性批量导入全部 cookie（原来逐条 set 每条都启动一个 agent-browser 进程，几十条要几十秒）。
 	// 先打开目标域让 cookie 有归属上下文，再用 --curl 头一次注入，最后打开刷课页。
-	setStage("正在打开智慧树页面…")
+	setStage("正在打开智慧树页面…", 25)
 	if _, err := r.run(20*time.Second, "open", "https://studyvideoh5.zhihuishu.com/"); err != nil {
 		return fmt.Errorf("打开智慧树域失败：%v", err)
 	}
-	setStage("正在一次性注入登录态…")
+	setStage("正在一次性注入登录态…", 40)
 	if err := m.injectCookies(r, cookies); err != nil {
 		return err
 	}
-	setStage("正在载入课程页…")
+	setStage("正在载入课程页…", 55)
 	url := "https://studyvideoh5.zhihuishu.com/stuStudy?recruitAndCourseId=" + urlQueryEscape(sess.rac)
 	if _, err := r.run(30*time.Second, "open", url); err != nil {
 		return fmt.Errorf("打开智慧树/知到刷课页失败：%v", err)
@@ -255,7 +257,7 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 	}
 	// 首屏有时不弹验证码：多轮「轮询弹窗 → 没有就 reload 再等」，抓到弹窗即返回。
 	for round := 0; round < 3; round++ {
-		setStage(fmt.Sprintf("正在等待验证码弹窗（第 %d/3 次）…", round+1))
+		setStage(fmt.Sprintf("正在等待验证码弹窗（第 %d/3 次）…", round+1), 65+round*10)
 		if round > 0 {
 			_, _ = r.run(30*time.Second, "reload")
 		}
@@ -269,7 +271,8 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 			if err := r.evalJSON(jsCapDomState, &st); err == nil && st.Has {
 				sess.mu.Lock()
 				sess.prompt = st.Tip
-				sess.stage = "已捕获验证码"
+				sess.stage = "已捕获验证码，正在截取…"
+				sess.progress = 92
 				sess.rectX, sess.rectY, sess.rectW, sess.rectH = st.X, st.Y, st.W, st.H
 				sess.mu.Unlock()
 				if err := m.captureShot(sess, r); err != nil {
@@ -277,6 +280,7 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 				}
 				sess.mu.Lock()
 				sess.state = "captcha"
+				sess.progress = 100
 				sess.updated = time.Now().UnixMilli()
 				sess.mu.Unlock()
 				m.syncCookiesFromBrowser(sess, r)
@@ -305,6 +309,7 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 		m.syncCookiesFromBrowser(sess, r)
 		sess.mu.Lock()
 		sess.state = "passed"
+		sess.progress = 100
 		sess.message = "页面未弹出验证码，正在自动继续任务"
 		sess.updated = time.Now().UnixMilli()
 		sess.mu.Unlock()
@@ -435,6 +440,7 @@ func (m *CaptchaBrowserMgr) Click(itemID string, x, y float64) (map[string]inter
 		m.syncCookiesFromBrowser(sess, r)
 		sess.mu.Lock()
 		sess.state = "passed"
+		sess.progress = 100
 		sess.message = "验证通过"
 		sess.updated = time.Now().UnixMilli()
 		sess.shot = nil
@@ -518,6 +524,7 @@ func (m *CaptchaBrowserMgr) autoResume(sess *capBrowserSession) {
 	} else {
 		sess.taskID = tid
 		sess.autoResumed = true
+		sess.progress = 100
 		sess.message = "验证通过，已自动继续任务 " + tid
 	}
 	sess.updated = time.Now().UnixMilli()

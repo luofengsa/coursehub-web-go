@@ -11,6 +11,14 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-21",
+		Title: "验证码启动增加加载进度条",
+		Items: []string{
+			"验证码启动时显示「启动浏览器 → 读取登录态 → 注入 Cookie → 载入课程页 → 等待弹窗」阶段及百分比进度条",
+			"进度随后台阶段实时更新，捕获验证码后进度到 100% 并显示弹窗图片",
+		},
+	},
+	{
+		Date:  "2026-12-21",
 		Title: "验证码通过后自动续刷",
 		Items: []string{
 			"在本项目验证码浏览器内验证通过后自动标记验证码已处理并重新提交原任务，无需再手动点确认",
