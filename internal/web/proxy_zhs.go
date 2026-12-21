@@ -103,6 +103,13 @@ func (p *ZhsProxy) saveCookies(slug string, arr []map[string]interface{}, setCoo
 	if len(setCookies) == 0 || !core.ValidSlug(slug) {
 		return
 	}
+	// 同一账号会有多个并发资源请求，各自携带 Set-Cookie 返回；
+	// 串行化读改写并基于磁盘最新内容合并，避免后写覆盖前写造成登录态丢失。
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, latest := p.loadCookieHeader(slug); len(latest) > 0 {
+		arr = latest
+	}
 	idx := map[string]int{}
 	for i, m := range arr {
 		idx[core.JStr(m, "name")] = i
@@ -131,7 +138,13 @@ func (p *ZhsProxy) saveCookies(slug string, arr []map[string]interface{}, setCoo
 	}
 	dir := p.server.profiles.Profile(slug).StateDir()
 	_ = os.MkdirAll(dir, 0755)
-	_ = os.WriteFile(filepath.Join(dir, "cookies.json"), b, 0644)
+	path := filepath.Join(dir, "cookies.json")
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, b, 0644) == nil {
+		if os.Rename(tmp, path) != nil {
+			_ = os.Remove(tmp)
+		}
+	}
 }
 
 // decodeTarget 解析 query u=base64(完整URL)，仅允许白名单域名，防 SSRF。

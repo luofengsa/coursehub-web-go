@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -16,6 +17,7 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 // fileName 为相对 state 目录的文件名（courses_cache.json / homework_cache.json）。
 type CacheStore struct {
 	profilesDir string
+	mu          sync.Mutex
 }
 
 func NewCacheStore(profilesDir string) *CacheStore { return &CacheStore{profilesDir: profilesDir} }
@@ -60,6 +62,7 @@ func (c *CacheStore) Write(slug, file string, rows []map[string]interface{}) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0755)
-	_ = os.WriteFile(p, b, 0644)
+	c.mu.Lock()
+	_ = writeAtomic(p, b)
+	c.mu.Unlock()
 }

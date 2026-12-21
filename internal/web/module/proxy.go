@@ -8,7 +8,6 @@ import (
 	"math/rand"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +61,7 @@ func (p *ProxyPool) save() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p.file), 0755)
-	_ = os.WriteFile(p.file, b, 0644)
+	_ = writeAtomic(p.file, b)
 }
 
 // Add 精确去重，存原值（不 trim）；空白拒绝。
@@ -120,8 +118,8 @@ func (p *ProxyPool) SetStrategy(s string) {
 	}
 	p.mu.Lock()
 	p.strategy = s
-	p.mu.Unlock()
 	p.save()
+	p.mu.Unlock()
 }
 
 func (p *ProxyPool) Strategy() string {

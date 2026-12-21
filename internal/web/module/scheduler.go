@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,8 +65,7 @@ func (s *Scheduler) save() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(s.file), 0755)
-	_ = os.WriteFile(s.file, b, 0644)
+	_ = writeAtomic(s.file, b)
 }
 
 func (s *Scheduler) loop() {

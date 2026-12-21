@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -244,6 +245,7 @@ type TaskQueue struct {
 	dirtySignal chan struct{} // 变更信号（非阻塞投递，合并高频更新）
 	resumeFn    ResumeFunc    // 重启后重建任务执行体（由 web 层注入）
 	flushMu     sync.Mutex    // 串行化写盘，避免多个 flush 竞争同一 tmp 文件互相覆盖
+	closeOnce   sync.Once     // 保证并发 Close 只关闭一次 stopFlush
 }
 
 const (
@@ -263,13 +265,41 @@ func (q *TaskQueue) Resume(fn ResumeFunc) int {
 		return 0
 	}
 	q.resumeFn = fn
-	n := 0
+	// tasks 是 sync.Map，Range 顺序随机；恢复入队前按创建时间+序号排序，保持同通道 FIFO。
+	type resumeEntry struct {
+		t       *Task
+		created int64
+		seq     int64
+	}
+	entries := []resumeEntry{}
 	q.tasks.Range(func(k, v interface{}) bool {
 		t := v.(*Task)
 		t.mu.Lock()
+		ok := t.Resumable && t.Status == "queued"
+		created := t.Created
+		id := t.ID
+		t.mu.Unlock()
+		if ok {
+			entries = append(entries, resumeEntry{t: t, created: created, seq: taskIDSeq(id)})
+		}
+		return true
+	})
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].created != entries[j].created {
+			return entries[i].created < entries[j].created
+		}
+		if entries[i].seq != entries[j].seq {
+			return entries[i].seq < entries[j].seq
+		}
+		return entries[i].t.ID < entries[j].t.ID
+	})
+	n := 0
+	for _, entry := range entries {
+		t := entry.t
+		t.mu.Lock()
 		if !t.Resumable || t.Status != "queued" {
 			t.mu.Unlock()
-			return true
+			continue
 		}
 		// 重建取消信号（load 时非终态任务的 done 未关闭，这里换一个新通道）。
 		t.done = make(chan struct{})
@@ -287,8 +317,7 @@ func (q *TaskQueue) Resume(fn ResumeFunc) int {
 			// 队列满：标记为 failed，避免永久 queued。
 			t.set("failed", -1, "任务队列已满，续跑失败")
 		}
-		return true
-	})
+	}
 	if n > 0 {
 		select {
 		case q.dirtySignal <- struct{}{}:
@@ -416,16 +445,21 @@ func (q *TaskQueue) Close() {
 	if q.stopFlush == nil {
 		return
 	}
-	select {
-	case <-q.stopFlush:
-		// 已触发关闭，等待 flushLoop 退出即可。
-	default:
-		close(q.stopFlush)
-	}
+	q.closeOnce.Do(func() { close(q.stopFlush) })
 	if q.flushDone != nil {
 		<-q.flushDone
 	}
 	q.flush()
+}
+
+// taskIDSeq 解析任务 ID 末段序号（T<毫秒>-<序号>），解析失败返回 0。
+func taskIDSeq(id string) int64 {
+	if i := strings.LastIndex(id, "-"); i > 0 {
+		if n, err := strconv.ParseInt(id[i+1:], 10, 64); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 // flush 基于 Task 快照写盘，避免 json.Marshal 与 SetVideo/SetPreview 并发 map/slice 竞态。

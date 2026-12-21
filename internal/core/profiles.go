@@ -119,10 +119,14 @@ func (p *Profiles) Current() string {
 // currentLocked 调用方须持读锁或写锁。
 func (p *Profiles) currentLocked() string {
 	b, err := os.ReadFile(p.CurrentFile())
-	if err != nil || len(strings.TrimSpace(string(b))) == 0 {
+	if err != nil {
 		return "default"
 	}
-	return strings.TrimSpace(string(b))
+	s := strings.TrimSpace(string(b))
+	if s == "" || !ValidSlug(s) {
+		return "default"
+	}
+	return s
 }
 
 func (p *Profiles) Switch(slug string) error {

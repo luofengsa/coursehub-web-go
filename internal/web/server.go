@@ -146,14 +146,6 @@ func loopbackHost(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// portOf 提取 host:port 的端口部分（无端口时返回默认端口）。
-func portOf(hostport string) string {
-	if _, p, err := net.SplitHostPort(hostport); err == nil {
-		return p
-	}
-	return "80"
-}
-
 // csrfGuard 基于 Origin/Sec-Fetch-Site/Content-Type 的 CSRF 防护（无需 token）。
 // 允许不带 Origin 的本地非浏览器客户端；Origin 存在时必须与 Host 完全一致。
 // lanMode=true（内网开放）时放宽 Host/Origin 的 loopback 限制，允许局域网设备访问。
@@ -170,10 +162,11 @@ func csrfGuard(next http.Handler, lanMode bool) http.Handler {
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			// 仅接受 http 源；端口须与 Host 一致。非内网模式还要求 loopback 源。
+			// 仅接受 http 源；Origin 的 Host 必须与请求 Host 完全一致
+			// （lanMode 下同样严格，防止同端口的外部页面发起跨站请求）。
 			u, err := url.Parse(origin)
 			if err != nil || u.Scheme != "http" ||
-				(!lanMode && !loopbackHost(u.Host)) || portOf(u.Host) != portOf(r.Host) {
+				(!lanMode && !loopbackHost(u.Host)) || !strings.EqualFold(u.Host, r.Host) {
 				http.Error(w, "Forbidden origin", 403)
 				return
 			}
@@ -359,8 +352,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
 				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
 		case "/api/tasks/get":
-			out = s.queue.Get(q.Get("id"))
-			if out == nil {
+			if taskMap := s.queue.Get(q.Get("id")); taskMap != nil {
+				out = taskMap
+			} else {
 				out = core.M("error", "not found")
 			}
 		case "/api/logs":
@@ -1268,6 +1262,9 @@ func (s *Server) importCookies(d map[string]interface{}) map[string]interface{} 
 func (s *Server) clearLogin(d map[string]interface{}) map[string]interface{} {
 	slug := core.JStrDef(d, "slug", "default")
 	plat := core.JStrDef(d, "platform", "zhs")
+	if !core.ValidSlug(slug) {
+		return core.M("ok", false, "message", "非法档案名")
+	}
 	var file string
 	switch plat {
 	case "zhs":
