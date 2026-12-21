@@ -20,6 +20,7 @@ type Task struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
 	Account   string                 `json:"account"`
+	Lane      string                 `json:"lane,omitempty"` // 调度通道：账号+平台，不同平台互不阻塞
 	Action    string                 `json:"type"`
 	Status    string                 `json:"status"` // queued/running/done/failed/cancelled
 	Progress  int                    `json:"progress"`
@@ -123,7 +124,7 @@ func (t *Task) ToMap() map[string]interface{} {
 	} else {
 		preview = map[string]interface{}{}
 	}
-	return M("id", t.ID, "name", t.Name, "account", t.Account, "type", t.Action,
+	return M("id", t.ID, "name", t.Name, "account", t.Account, "lane", t.Lane, "type", t.Action,
 		"status", t.Status, "progress", t.Progress, "message", t.Message, "created", t.Created,
 		"videos", videos, "workPreview", preview,
 		"payload", t.Payload, "resumable", t.Resumable)
@@ -146,6 +147,20 @@ func (t *Task) set(status string, progress int, msg string) {
 	if msg != "" {
 		t.Message = msg
 	}
+	t.mu.Unlock()
+	t.notify()
+}
+
+// start 开始执行：清掉上一次重启/排队时留下的提示信息，避免新任务一启动还显示旧文案。
+func (t *Task) start() {
+	t.mu.Lock()
+	if isTerminal(t.Status) {
+		t.mu.Unlock()
+		return
+	}
+	t.Status = "running"
+	t.Progress = 0
+	t.Message = ""
 	t.mu.Unlock()
 	t.notify()
 }
@@ -255,7 +270,7 @@ func (q *TaskQueue) Resume(fn ResumeFunc) int {
 			t.mu.Unlock()
 			return true
 		}
-		// 重建取消信号：load 时为避免卡住把 done 关了，续跑要换新通道。
+		// 重建取消信号（load 时非终态任务的 done 未关闭，这里换一个新通道）。
 		t.done = make(chan struct{})
 		t.Resumable = false
 		payload := t.Payload
@@ -332,8 +347,8 @@ func (q *TaskQueue) load() {
 			} else {
 				t.Status = "failed"
 				t.Message = "服务重启，任务被中断（无恢复参数）"
+				close(t.done)
 			}
-			close(t.done)
 		} else {
 			close(t.done)
 		}
@@ -464,19 +479,22 @@ type ResumeFunc func(t *Task, payload map[string]interface{}, cb func(name strin
 
 // enqueue 把任务挂到所属账号的 FIFO 队列；同一账号满并发时保持 queued，其他账号不受影响。
 func (q *TaskQueue) enqueue(t *Task) bool {
-	account := t.Account
+	lane := t.Lane
+	if lane == "" {
+		lane = t.Account
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	aq := q.accounts[account]
+	aq := q.accounts[lane]
 	if aq == nil {
 		aq = &accountQueue{}
-		q.accounts[account] = aq
+		q.accounts[lane] = aq
 	}
 	if len(aq.pending) >= maxQueuedTasks {
 		return false
 	}
 	aq.pending = append(aq.pending, t)
-	q.dispatchLocked(account, aq)
+	q.dispatchLocked(lane, aq)
 	return true
 }
 
@@ -515,7 +533,7 @@ func (q *TaskQueue) runAccountTask(account string, t *Task) {
 	if t.Cancelled() {
 		return
 	}
-	t.set("running", 0, "")
+	t.start()
 	if t.Cancelled() {
 		return
 	}
@@ -544,8 +562,17 @@ func (q *TaskQueue) runAccountTask(account string, t *Task) {
 }
 
 func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
+	return q.SubmitInLane(name, action, account, account, fn)
+}
+
+// SubmitInLane 提交到指定调度通道（如 账号+平台）。同一通道内最多 concurrency 个并发，
+// 不同通道（不同账号或同一账号的不同平台）互不阻塞。lane 为空时退回 account。
+func (q *TaskQueue) SubmitInLane(name, action, account, lane string, fn TaskFunc) *Task {
+	if lane == "" {
+		lane = account
+	}
 	id := fmt.Sprintf("T%d-%d", time.Now().UnixMilli(), q.seq.Add(1))
-	t := &Task{ID: id, Name: name, Account: account, Action: action, Status: "queued", Created: time.Now().UnixMilli(), done: make(chan struct{}), fn: fn, q: q}
+	t := &Task{ID: id, Name: name, Account: account, Lane: lane, Action: action, Status: "queued", Created: time.Now().UnixMilli(), done: make(chan struct{}), fn: fn, q: q}
 	q.tasks.Store(id, t)
 	if !q.enqueue(t) {
 		// 单账号排队达到上限：直接以失败终态返回，避免无界堆积。
@@ -557,6 +584,19 @@ func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
 	default:
 	}
 	return t
+}
+
+// SetLane 为尚未入队的恢复任务设置调度通道（重启恢复时按 payload 的平台信息补齐）。
+func (q *TaskQueue) SetLane(id, lane string) bool {
+	v, ok := q.tasks.Load(id)
+	if !ok {
+		return false
+	}
+	t := v.(*Task)
+	t.mu.Lock()
+	t.Lane = lane
+	t.mu.Unlock()
+	return true
 }
 
 // evict 把已结束任务登记入 FIFO 列表，超过上限时删除最旧的。

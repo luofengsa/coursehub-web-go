@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -949,11 +950,121 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 	if name == "" {
 		name = core.JStr(payload, "name")
 	}
-	t := s.queue.Submit(name, action, acc, func(t *core.Task, cb func(string, float64, string)) error {
+	platform := strings.TrimSpace(core.JStr(payload, "platform"))
+	keys := payloadKeys(payload)
+	// 重复点击/并发提交：同一账号同一平台已有覆盖相同课程的任务时直接复用，避免堆积重复 queued。
+	if existing := s.findDuplicateTask(acc, action, platform, keys); existing != "" {
+		s.log("info", "跳过重复任务：已在运行/排队 "+existing)
+		return existing, nil
+	}
+	lane := taskLaneKey(acc, platform)
+	t := s.queue.SubmitInLane(name, action, acc, lane, func(t *core.Task, cb func(string, float64, string)) error {
 		return s.runTask(t, action, payload, cb)
 	})
 	t.SetPayload(payload)
 	return t.ID, nil
+}
+
+// taskLaneKey 调度通道：同账号不同平台互不阻塞，同账号同平台保持串行。
+func taskLaneKey(account, platform string) string {
+	return account + "|" + platform
+}
+
+func payloadKeys(payload map[string]interface{}) []string {
+	out := []string{}
+	for _, raw := range core.JArr(payload["keys"]) {
+		if k := strings.TrimSpace(fmt.Sprint(raw)); k != "" && k != "<nil>" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func keysOverlap(a, b []string) bool {
+	// 空 keys 表示"该平台全部课程"，与任何任务都重叠。
+	if len(a) == 0 || len(b) == 0 {
+		return true
+	}
+	set := make(map[string]bool, len(a))
+	for _, k := range a {
+		set[k] = true
+	}
+	for _, k := range b {
+		if set[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// findDuplicateTask 查找同一账号+平台+动作下覆盖相同课程键的活跃任务。
+func (s *Server) findDuplicateTask(acc, action, platform string, keys []string) string {
+	for _, t := range s.queue.List("") {
+		st := core.JStr(t, "status")
+		if st != "queued" && st != "running" {
+			continue
+		}
+		if core.JStr(t, "type") != action || core.JStr(t, "account") != acc {
+			continue
+		}
+		pv, _ := t["payload"].(map[string]interface{})
+		if strings.TrimSpace(core.JStr(pv, "platform")) != platform {
+			continue
+		}
+		if keysOverlap(payloadKeys(pv), keys) {
+			return core.JStr(t, "id")
+		}
+	}
+	return ""
+}
+
+// prepareQueuedTasks 在重启恢复前整理非终态任务：
+// 1) 旧任务的调度通道按 payload 平台补齐（同账号不同平台并行）；
+// 2) 同一账号+平台覆盖相同课程键的重复 queued 任务自动取消，只保留最早的一条。
+func (s *Server) prepareQueuedTasks() int {
+	items := s.queue.List("")
+	sort.Slice(items, func(i, j int) bool {
+		ci, cj := core.JNum(core.JObj(items[i]), "created", 0), core.JNum(core.JObj(items[j]), "created", 0)
+		if ci != cj {
+			return ci < cj
+		}
+		return core.JStr(items[i], "id") < core.JStr(items[j], "id")
+	})
+	type activeInfo struct {
+		action, account, platform string
+		keys                      []string
+	}
+	kept := []activeInfo{}
+	canceled := 0
+	for _, t := range items {
+		st := core.JStr(t, "status")
+		if st != "queued" && st != "running" {
+			continue
+		}
+		pv, _ := t["payload"].(map[string]interface{})
+		action, acc := core.JStr(t, "type"), core.JStr(t, "account")
+		platform := strings.TrimSpace(core.JStr(pv, "platform"))
+		keys := payloadKeys(pv)
+		dup := false
+		for _, k := range kept {
+			if k.action == action && k.account == acc && k.platform == platform && keysOverlap(k.keys, keys) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			if s.queue.Cancel(core.JStr(t, "id")) {
+				canceled++
+				s.log("info", "清理重复排队任务："+core.JStr(t, "id")+" "+core.JStr(t, "name"))
+			}
+			continue
+		}
+		if st == "queued" {
+			s.queue.SetLane(core.JStr(t, "id"), taskLaneKey(acc, platform))
+		}
+		kept = append(kept, activeInfo{action, acc, platform, keys})
+	}
+	return canceled
 }
 
 // zhsBrushLock 返回某账号的智慧树刷课互斥锁（进程内令牌）。
