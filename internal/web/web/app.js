@@ -917,7 +917,7 @@ function paintCapBox(idx){
     box.innerHTML='<button class="btn primary" onclick="startCaptchaSession('+idx+')">⚑ 启动验证码</button> <span class="small muted">启动后此处只显示验证码弹窗，按提示点击图片即可</span>';
     return;
   }
-  if(s.state==='starting'){ box.innerHTML='<span class="small muted">正在打开刷课页并等待验证码弹窗…（约几秒，自动刷新）</span>'; capEnsurePoll(it.id, idx); return; }
+  if(s.state==='starting'){ box.innerHTML='<span class="small muted">⏳ '+(esc(s.stage||'正在启动验证码浏览器…'))+'</span><div class="small muted" style="margin-top:4px">无需刷新页面，捕获到验证码后会自动显示图片。</div>'; capEnsurePoll(it.id, idx); return; }
   if(s.state==='clicking'){ box.innerHTML='<span class="small muted">点击处理中…</span>'; return; }
   if(s.state==='captcha'){
     box.innerHTML=`<div class="small" style="margin-bottom:6px">按提示点击图片：<b>${esc(s.prompt||'')}</b></div>

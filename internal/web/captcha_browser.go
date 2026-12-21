@@ -39,6 +39,7 @@ type capBrowserSession struct {
 	mu      sync.Mutex
 	state   string // starting | captcha | passed | error | closed
 	message string
+	stage   string // 当前阶段文案，供前端实时显示进度
 	prompt  string
 	shot    []byte
 	shotW   int
@@ -59,7 +60,7 @@ func (s *capBrowserSession) snapshot() map[string]interface{} {
 	defer s.mu.Unlock()
 	m := map[string]interface{}{
 		"id": s.id, "state": s.state, "message": s.message, "prompt": s.prompt,
-		"updatedAt": s.updated,
+		"updatedAt": s.updated, "stage": s.stage,
 	}
 	if len(s.shot) > 0 && s.state == "captcha" {
 		m["image"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(s.shot)
@@ -191,47 +192,67 @@ func (m *CaptchaBrowserMgr) Start(itemID string) (map[string]interface{}, error)
 	name := fmt.Sprintf("chcap%d", m.seq)
 	sess := &capBrowserSession{
 		id: itemID, account: item.Account, rac: item.Rac,
-		ns: "chcap", name: name, state: "starting", updated: time.Now().UnixMilli(),
+		ns: "chcap", name: name, state: "starting", stage: "正在启动浏览器…", updated: time.Now().UnixMilli(),
 	}
 	m.sessions[itemID] = sess
 	m.mu.Unlock()
 
-	if err := m.runStart(sess); err != nil {
-		sess.mu.Lock()
-		sess.state = "error"
-		sess.message = err.Error()
-		sess.updated = time.Now().UnixMilli()
-		sess.mu.Unlock()
-		return sess.snapshot(), err
-	}
+	// 异步启动：立即返回 starting，前端马上显示进度而不是一直卡在「加载中」；
+	// 真实打开浏览器/注入 cookie/等弹窗在后台执行，前端通过 /state 轮询结果。
+	go func() {
+		if err := m.runStart(sess); err != nil {
+			sess.mu.Lock()
+			sess.state = "error"
+			sess.message = err.Error()
+			sess.updated = time.Now().UnixMilli()
+			sess.mu.Unlock()
+		}
+	}()
 	return sess.snapshot(), nil
 }
 
 func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 	r := abRunner{ns: sess.ns, sess: sess.name}
+	setStage := func(s string) {
+		sess.mu.Lock()
+		sess.stage = s
+		sess.updated = time.Now().UnixMilli()
+		sess.mu.Unlock()
+	}
 	// 先清掉同名旧会话（可能上次失败留下）。
 	_, _ = r.run(10*time.Second, "close")
 
+	setStage("正在读取登录态…")
 	cookies, err := readAccountCookieList(m.server, sess.account)
 	if err != nil {
 		return err
 	}
-	for _, c := range cookies {
-		name := core.JStr(c, "name")
-		if name == "" {
-			continue
-		}
-		if _, err := r.run(20*time.Second, "cookies", "set", name, core.JStr(c, "value"),
-			"--domain", ".zhihuishu.com", "--path", "/"); err != nil {
-			return fmt.Errorf("注入 cookie %s 失败：%v", name, err)
-		}
+	// 一次性批量导入全部 cookie（原来逐条 set 每条都启动一个 agent-browser 进程，几十条要几十秒）。
+	// 先打开目标域让 cookie 有归属上下文，再用 --curl 头一次注入，最后打开刷课页。
+	setStage("正在打开智慧树页面…")
+	if _, err := r.run(20*time.Second, "open", "https://studyvideoh5.zhihuishu.com/"); err != nil {
+		return fmt.Errorf("打开智慧树域失败：%v", err)
 	}
+	setStage("正在一次性注入登录态…")
+	if err := m.injectCookies(r, cookies); err != nil {
+		return err
+	}
+	setStage("正在载入课程页…")
 	url := "https://studyvideoh5.zhihuishu.com/stuStudy?recruitAndCourseId=" + urlQueryEscape(sess.rac)
 	if _, err := r.run(30*time.Second, "open", url); err != nil {
 		return fmt.Errorf("打开智慧树/知到刷课页失败：%v", err)
 	}
+	// 注入 cookie 后页面跳到了登录页说明登录态无效，需要重新扫码，明确报错而不是空等 30 秒。
+	var pg0 struct {
+		Href string `json:"href"`
+	}
+	if err := r.evalJSON(`(()=>JSON.stringify({href:location.href}))()`, &pg0); err == nil &&
+		strings.Contains(pg0.Href, "login.zhihuishu.com") {
+		return fmt.Errorf("该账号登录态已失效，请先在「平台登录」页重新扫码登录智慧树/知到")
+	}
 	// 首屏有时不弹验证码：多轮「轮询弹窗 → 没有就 reload 再等」，抓到弹窗即返回。
 	for round := 0; round < 3; round++ {
+		setStage(fmt.Sprintf("正在等待验证码弹窗（第 %d/3 次）…", round+1))
 		if round > 0 {
 			_, _ = r.run(30*time.Second, "reload")
 		}
@@ -245,6 +266,7 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 			if err := r.evalJSON(jsCapDomState, &st); err == nil && st.Has {
 				sess.mu.Lock()
 				sess.prompt = st.Tip
+				sess.stage = "已捕获验证码"
 				sess.rectX, sess.rectY, sess.rectW, sess.rectH = st.X, st.Y, st.W, st.H
 				sess.mu.Unlock()
 				if err := m.captureShot(sess, r); err != nil {
@@ -257,6 +279,14 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 				m.syncCookiesFromBrowser(sess, r)
 				return nil
 			}
+		}
+		// 每轮 reload 后也检查是否被踢回登录页，避免无意义空等。
+		var pg1 struct {
+			Href string `json:"href"`
+		}
+		if err := r.evalJSON(`(()=>JSON.stringify({href:location.href}))()`, &pg1); err == nil &&
+			strings.Contains(pg1.Href, "login.zhihuishu.com") {
+			return fmt.Errorf("该账号登录态已失效，请先在「平台登录」页重新扫码登录智慧树/知到")
 		}
 	}
 
@@ -278,6 +308,37 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 		return nil
 	}
 	return fmt.Errorf("未等到验证码弹窗（页面可能未正常加载或需重新登录）")
+}
+
+// injectCookies 用 agent-browser 的 `cookies set --curl` 一次导入全部 Cookie。
+// 输入是 Netscape/Cookie 头格式 "name=value; name2=value2"，域统一为智慧树主域。
+func (m *CaptchaBrowserMgr) injectCookies(r abRunner, cookies []map[string]interface{}) error {
+	if len(cookies) == 0 {
+		return fmt.Errorf("账号没有可注入的 cookie")
+	}
+	pairs := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		name := core.JStr(c, "name")
+		value := core.JStr(c, "value")
+		// curl cookie 头用 "; " 分隔，值里含分号/换行会破坏解析；这类 Cookie 极少，跳过即可。
+		if name == "" || strings.ContainsAny(value, ";\r\n") {
+			continue
+		}
+		pairs = append(pairs, name+"="+value)
+	}
+	if len(pairs) == 0 {
+		return fmt.Errorf("账号 cookie 为空")
+	}
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("chcap-cookies-%d.txt", time.Now().UnixNano()))
+	if err := os.WriteFile(path, []byte(strings.Join(pairs, "; ")+"\n"), 0600); err != nil {
+		return fmt.Errorf("写 cookie 临时文件失败：%v", err)
+	}
+	defer os.Remove(path)
+	if _, err := r.run(30*time.Second, "cookies", "set", "--curl", path,
+		"--domain", ".zhihuishu.com", "--path", "/"); err != nil {
+		return fmt.Errorf("批量注入 cookie 失败：%v", err)
+	}
+	return nil
 }
 
 func (m *CaptchaBrowserMgr) captureShot(sess *capBrowserSession, r abRunner) error {
