@@ -10,6 +10,15 @@ type changelogEntry struct {
 // changelogEntries 更新日志（随版本维护）。
 var changelogEntries = []changelogEntry{
 	{
+		Date:  "2026-12-21",
+		Title: "平台标识统一为「智慧树/知到」",
+		Items: []string{
+			"平台筛选、账号登录卡片、课程与作业标签统一显示「智慧树/知到」，明确两者为同一个平台",
+			"扫码登录、滑块助手、验证码提示、任务提示与设置页平台分组同步更新标识",
+			"新增 Windows 前台启动脚本 coursehub.bat：双击运行，关闭窗口即停止服务",
+		},
+	},
+	{
 		Date:  "2026-12-17",
 		Title: "课程页整理 / 界面修复",
 		Items: []string{
@@ -40,10 +49,10 @@ var changelogEntries = []changelogEntry{
 	},
 	{
 		Date:  "2026-12-14",
-		Title: "智慧树协议与稳定性",
+		Title: "智慧树/知到协议与稳定性",
 		Items: []string{
-			"适配智慧树 AI 智课刷课（kg-ai-run 协议，StudyFlow 优先，杜绝假完成）",
-			"智慧树同账号刷课互斥下沉到执行层，避免多开触发风控",
+			"适配智慧树/知到 AI 智课刷课（kg-ai-run 协议，StudyFlow 优先，杜绝假完成）",
+			"智慧树/知到同账号刷课互斥下沉到执行层，避免多开触发风控",
 			"计划任务补齐选课/作业参数；题库编辑并发与路径安全修复",
 			"任务持久化/重启续跑修复、AI 交叉验证、错题本、防风控休息、移动端适配、内网开放",
 		},

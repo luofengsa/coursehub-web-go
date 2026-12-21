@@ -6,7 +6,7 @@ const API = '';
 let current = 'dashboard';
 let selectedAccount = localStorage.getItem('ch-account')||'';
 let ACCOUNTS = [];   // [{slug,name,...}]
-const PLATS = [['zhs','智慧树'],['icve','智慧职教'],['chaoxing','学习通']];
+const PLATS = [['zhs','智慧树/知到'],['icve','智慧职教'],['chaoxing','学习通']];
 const platLabel = k => (PLATS.find(p=>p[0]===k)||[k,k])[1];
 const platOptions = (sel='') => `<option value="" ${sel===''?'selected':''}>全部平台</option>`+PLATS.map(([v,n])=>`<option value="${v}" ${v===sel?'selected':''}>${n}</option>`).join('');
 async function loadAccounts(){ const d=await api('/api/accounts'); ACCOUNTS=d.items||[]; return ACCOUNTS; }
@@ -196,7 +196,7 @@ function renderProgCardOne(t,multi){
 /* ---------- 平台登录（所有账号卡片） ---------- */
 let PLAT_STATUS=[];  // 验证结果缓存：每项 {slug,name,zhs,icve,chaoxing}
 let CX_NICKNAMES={}; // slug -> 学习通账号昵称
-let ZHS_NICKNAMES={}; // slug -> 智慧树账号昵称（CASLOGC.realName）
+let ZHS_NICKNAMES={}; // slug -> 智慧树/知到账号昵称（CASLOGC.realName）
 async function loadNicknames(){
   for(const a of ACCOUNTS){
     try{ const d=await api('/api/login/nickname?slug='+encodeURIComponent(a.slug));
@@ -266,7 +266,7 @@ async function renderPlatCards(){
         <button class="btn sm" onclick="renameAccount(${js(a.slug)},${js(a.name)})" title="重命名账号（登录态不受影响）">改名</button>
         <button class="btn sm danger" onclick="deleteAccount(${js(a.slug)})" title="删除账号">删</button>
       </div></div>
-      ${row('zhs','智慧树')}${row('icve','智慧职教')}${row('chaoxing','学习通')}</div>`;
+      ${row('zhs','智慧树/知到')}${row('icve','智慧职教')}${row('chaoxing','学习通')}</div>`;
   }).join('');
   $('platCards').innerHTML=cards||'<div class="card"><div class="empty">暂无账号，请先到「管理账号」新建</div></div>';
 }
@@ -323,14 +323,14 @@ function openLogin(plat,name,slugArg){
       <textarea id="icveTok" placeholder="粘贴 sso token"></textarea>
       <button class="btn primary" style="margin-top:10px" onclick="doIcveToken()">保存 token</button>`;
     else body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="zhsTabQr" onclick="zhsTab('qr')">扫码登录</button><button class="btn sm" id="zhsTabSlider" onclick="zhsTab('slider')">滑块验证助手</button></div>
-      <div id="zhsQrBox"><p class="small muted">用智慧树 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
+      <div id="zhsQrBox"><p class="small muted">用智慧树/知到 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
       <div id="zhsSliderBox" style="display:none">
         <p class="small muted" style="line-height:1.7">刷课/作业提示"滑块验证"时按下面步骤操作：<br>
-        1. 点下方按钮打开智慧树官方页面<br>
+        1. 点下方按钮打开智慧树/知到官方页面<br>
         2. 在官方页面登录并完成滑块验证<br>
         3. 按 F12 → Application/应用 → Cookies → 复制 <code>zhihuishu.com</code> 下的全部 Cookie（或 Network 里任意请求的 Cookie 请求头）<br>
         4. 粘贴到下方，点"导入并验证"</p>
-        <div class="row" style="gap:8px;margin:10px 0"><button class="btn sm" onclick="window.open('https://studyh5.zhihuishu.com/','_blank')">打开智慧树官方页</button></div>
+        <div class="row" style="gap:8px;margin:10px 0"><button class="btn sm" onclick="window.open('https://studyh5.zhihuishu.com/','_blank')">打开智慧树/知到官方页</button></div>
         <textarea id="zhsCookie" placeholder="粘贴 Cookie（JSON 数组或 k=v;k=v 串）" style="width:100%;min-height:90px"></textarea>
         <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="importZhsCookie()">导入并验证</button></div>
       </div>`;
@@ -360,7 +360,7 @@ async function importZhsCookie(){
   const v=await api('/api/accounts/verify?account='+encodeURIComponent(window._loginSlug||'default'));
   const items=v.items||[]; PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==(window._loginSlug||'default')).concat(items);
   await loadAccounts(); loadNicknames().then(()=>renderPlatCards()); renderPlatCards();
-  if((items[0]||{}).zhs==='VALID'){ closeLogin(); toast('智慧树登录态已恢复'); }
+  if((items[0]||{}).zhs==='VALID'){ closeLogin(); toast('智慧树/知到登录态已恢复'); }
   else toast('已导入，但状态仍为 '+((items[0]||{}).zhs||'未知')+'，请确认 Cookie 完整');
 }
 function cxTab(t){
@@ -590,7 +590,7 @@ async function loadHomework(cached){
   HW_ROWS=d.items||[];
   renderHomework();
 }
-// 可本地作答：智慧树作业 + 学习通课程作业（cxhw:，章节检测 cx: 走刷课流程）。
+// 可本地作答：智慧树/知到作业 + 学习通课程作业（cxhw:，章节检测 cx: 走刷课流程）。
 function isHwSelectable(r){
   if(r.platform==='zhs') return true;
   if(r.platform==='chaoxing') return String(r.key||'').startsWith('cxhw:') || String(r.key||'').startsWith('cx:');
@@ -607,7 +607,7 @@ function renderHomework(){
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
   const allAccounts=pageAcc('homework')==='';
-  // 分组标题统一带平台前缀（智慧树课程名自带 [知到]，学习通/职教没有，这里补齐保持一致）。
+  // 分组标题统一带平台前缀（智慧树/知到课程名自带 [知到]，学习通/职教没有，这里补齐保持一致）。
   const groupTitle=(course,items)=>{
     const p=items&&items[0]&&items[0].r?items[0].r.platform:'';
     const tag=p?`<span class="tag" style="margin-right:6px">${esc(platLabel(p))}</span>`:'';
@@ -990,7 +990,7 @@ const CFG_DESC={
   ocr_url:'验证码 OCR 服务地址（配合验证码自动通关）。', verbose:'是否输出详细日志。', color:'日志是否带颜色。'
 };
 const CFG_GROUP_DESC={
-  zhs:'智慧树含知到视频课与 AI 智课两类：视频课易风控用低倍速+单线程；AI 智课可高倍速。',
+  zhs:'智慧树/知到含视频课与 AI 智课两类：视频课易风控用低倍速+单线程；AI 智课可高倍速。',
   icve:'智慧职教刷课参数，倍速已锁定。',
   chaoxing:'学习通靠多线程提速，倍速锁定 1.0。',
   global:'通用限速/休息/夜间暂停等防风控行为，作用于所有平台。',
@@ -1004,7 +1004,7 @@ async function pageSettings(){
       各平台风控差异：学习通靠多线程（倍速锁 1.0）；知到视频单线程低倍速；AI 智课可高倍速。
     </div><div id="cfgList" class="empty">加载中…</div></div>`;
   const d=await api('/api/config'); const items=d.items||[];
-  const PLAT_NAMES={zhs:'🌿 智慧树（zhs）',icve:'🎓 智慧职教（icve）',chaoxing:'📚 学习通（chaoxing）',
+  const PLAT_NAMES={zhs:'🌿 智慧树/知到（zhs）',icve:'🎓 智慧职教（icve）',chaoxing:'📚 学习通（chaoxing）',
     global:'⚙️ 通用 / 限速行为',homework:'📝 作业',bank:'🧠 题库 / AI 答题 / 验证码'};
   const order=['zhs','icve','chaoxing','global','homework','bank'];
   const groups={}; items.forEach(f=>{(groups[f.platform||'global']=groups[f.platform||'global']||[]).push(f);});

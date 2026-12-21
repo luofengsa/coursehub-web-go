@@ -171,7 +171,7 @@ func (m *CaptchaBrowserMgr) Start(itemID string) (map[string]interface{}, error)
 		return nil, fmt.Errorf("验证码记录不存在")
 	}
 	if item.Platform != "zhs" || strings.TrimSpace(item.Rac) == "" {
-		return nil, fmt.Errorf("仅支持知到视频的验证码（缺 rac）")
+		return nil, fmt.Errorf("仅支持智慧树/知到视频的验证码（缺 rac）")
 	}
 	if item.Resolved {
 		return nil, fmt.Errorf("该验证码已处理")
@@ -228,7 +228,7 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 	}
 	url := "https://studyvideoh5.zhihuishu.com/stuStudy?recruitAndCourseId=" + urlQueryEscape(sess.rac)
 	if _, err := r.run(30*time.Second, "open", url); err != nil {
-		return fmt.Errorf("打开知到刷课页失败：%v", err)
+		return fmt.Errorf("打开智慧树/知到刷课页失败：%v", err)
 	}
 	// 首屏有时不弹验证码：多轮「轮询弹窗 → 没有就 reload 再等」，抓到弹窗即返回。
 	for round := 0; round < 3; round++ {

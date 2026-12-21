@@ -790,7 +790,7 @@ func validateHomeworkSelection(d map[string]interface{}) error {
 		case strings.HasPrefix(key, "zhs:"):
 			parts := strings.Split(key, ":")
 			if len(parts) != 3 || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
-				return fmt.Errorf("智慧树作业 key 格式错误：%q", key)
+				return fmt.Errorf("智慧树/知到作业 key 格式错误：%q", key)
 			}
 		case strings.HasPrefix(key, "cxhw:"), strings.HasPrefix(key, "cx:"):
 			// cxhw:=课程作业，cx:=章节检测；两者都由 ScanHomework 带齐答题参数。
@@ -798,7 +798,7 @@ func validateHomeworkSelection(d map[string]interface{}) error {
 				return fmt.Errorf("学习通作业 key 格式错误：%q", key)
 			}
 		default:
-			return fmt.Errorf("不支持的作业 key（仅智慧树/学习通课程作业）：%q", key)
+			return fmt.Errorf("不支持的作业 key（仅智慧树/知到、学习通课程作业）：%q", key)
 		}
 	}
 	return nil
@@ -944,7 +944,7 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 	}
 	acc := core.JStr(payload, "account")
 	if action == "brush" && core.JStr(payload, "platform") == "zhs" && s.zhsBrushBusy(acc) {
-		return "", fmt.Errorf("该账号已有智慧树刷课任务在运行；请等当前任务结束后再继续")
+		return "", fmt.Errorf("该账号已有智慧树/知到刷课任务在运行；请等当前任务结束后再继续")
 	}
 	if name == "" {
 		name = core.JStr(payload, "name")
@@ -1252,7 +1252,7 @@ func clampLimit(raw string, def int) int {
 func platName(p string) string {
 	switch p {
 	case "zhs":
-		return "智慧树"
+		return "智慧树/知到"
 	case "icve":
 		return "智慧职教"
 	case "chaoxing":

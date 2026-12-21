@@ -230,7 +230,7 @@ func (s *Server) Wire() {
 			}
 		}
 		if len(zhsItems) == 0 {
-			return fmt.Errorf("没有可重做的智慧树作业")
+			return fmt.Errorf("没有可重做的智慧树/知到作业")
 		}
 		z := zhsOf(slug)
 		for _, hw := range zhsItems {

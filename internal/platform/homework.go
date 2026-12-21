@@ -45,7 +45,7 @@ func (s *Zhs) examSso() error {
 		s.debug("ok", "作业域 CAS 认证通过")
 		return nil
 	}
-	return fmt.Errorf("智慧树登录态已过期，作业无法访问——请到「平台登录」页对该账号重新扫码登录后再做作业")
+	return fmt.Errorf("智慧树/知到登录态已过期，作业无法访问——请到「平台登录」页对该账号重新扫码登录后再做作业")
 }
 
 // VerifyLogin 登录态探测 → VALID/EXPIRED/NONE。
@@ -113,12 +113,12 @@ func (s *Zhs) homeworkQuery(recruitID, courseID string, flag int) []map[string]i
 func (s *Zhs) ScanHomework() []core.HomeworkItem {
 	out := []core.HomeworkItem{}
 	if err := s.examSso(); err != nil {
-		s.debug("err", "智慧树作业扫描失败："+err.Error())
+		s.debug("err", "智慧树/知到作业扫描失败："+err.Error())
 		return out
 	}
 	courses, err := s.listZhidao()
 	if err != nil {
-		s.debug("err", "智慧树作业扫描失败："+err.Error())
+		s.debug("err", "智慧树/知到作业扫描失败："+err.Error())
 		return out
 	}
 	for ci, c := range courses {
@@ -196,7 +196,7 @@ func (s *Zhs) examPost(path, payload string) (map[string]interface{}, error) {
 				msg = core.JStr(o, "message")
 			}
 			if strings.Contains(msg, "滑块") || strings.Contains(msg, "验证") {
-				err = fmt.Errorf("触发智慧树滑块验证（%s）——请在智慧树网页端登录并完成滑块验证后再做作业", msg)
+				err = fmt.Errorf("触发智慧树/知到滑块验证（%s）——请在智慧树/知到网页端登录并完成滑块验证后再做作业", msg)
 			} else {
 				err = fmt.Errorf("作业接口 status=%s %s", status, msg)
 			}
@@ -772,7 +772,7 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		s.emit("homework", "warn", hw.Name+" 无题目，跳过")
 		return errors.New("试卷没有题目")
 	}
-	s.emit("homework", "info", fmt.Sprintf("开始做智慧树作业：%s（共 %d 题）", hw.Name, len(questions)))
+	s.emit("homework", "info", fmt.Sprintf("开始做智慧树/知到作业：%s（共 %d 题）", hw.Name, len(questions)))
 	type answer struct {
 		eid, ans string
 		qtype    int

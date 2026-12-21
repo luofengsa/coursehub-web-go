@@ -19,7 +19,7 @@ func TestBrushCaptchaRecorded(t *testing.T) {
 		}}, nil
 	}
 	s.BrushFn = func(platform, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error {
-		return errors.New("触发平台风控（code=-12：需要弹出滑块验证）——请在智慧树网页端/APP 完成滑块验证后再重试")
+		return errors.New("触发平台风控（code=-12：需要弹出滑块验证）——请在智慧树/知到网页端/APP 完成滑块验证后再重试")
 	}
 	task := &core.Task{ID: "T-test", Name: "刷课测试", Account: "acc1", Action: "brush"}
 	d := map[string]interface{}{
