@@ -145,7 +145,7 @@ func (s *Zhs) playVideo(v VideoInfo, recruitID, courseID, uuid string,
 				if msgText == "" {
 					msgText = "需要验证码"
 				}
-				return fmt.Errorf("触发平台风控（code=-12：%s）——请在智慧树网页端/APP 完成滑块验证后再重试", msgText)
+				return fmt.Errorf("触发平台风控（code=-12：%s）——请在智慧树/知到网页端/APP 完成滑块验证后再重试", msgText)
 			}
 			if code == -10 { // 多窗口（ApiError.code == -10）：刷 token 重试一次
 				time.Sleep(3 * time.Second)

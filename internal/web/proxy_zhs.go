@@ -23,26 +23,48 @@ import (
 // 无需用户另开官方页、无需二次登录。
 
 var zhsProxyAllowedHosts = map[string]bool{
-	"studyh5.zhihuishu.com":            true,
-	"onlineweb.zhihuishu.com":          true,
-	"www.zhihuishu.com":                true,
-	"base1.zhihuishu.com":              true,
-	"base2.zhihuishu.com":              true,
-	"lc.zhihuishu.com":                 true,
-	"assets.zhihuishu.com":             true,
-	"captcha.253.com":                  true,
-	"turing.captcha.gtimg.com":         true,
-	"global.turing.captcha.gtimg.com":  true,
-	"ca.turing.captcha.qcloud.com":     true,
-	"cloudcache.tencentcs.com":         true,
+	"studyh5.zhihuishu.com":           true,
+	"onlineweb.zhihuishu.com":         true,
+	"www.zhihuishu.com":               true,
+	"base1.zhihuishu.com":             true,
+	"base2.zhihuishu.com":             true,
+	"lc.zhihuishu.com":                true,
+	"assets.zhihuishu.com":            true,
+	"captcha.253.com":                 true,
+	"turing.captcha.gtimg.com":        true,
+	"global.turing.captcha.gtimg.com": true,
+	"ca.turing.captcha.qcloud.com":    true,
+	"cloudcache.tencentcs.com":        true,
 }
 
 // proxyClient 长连接客户端，跟随重定向关闭（由代理自己控制）。
 var proxyClient = &http.Client{
-	Timeout: 40 * time.Second,
+	Timeout:       40 * time.Second,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
-	Transport: &http.Transport{MaxIdleConns: 40, MaxIdleConnsPerHost: 10, IdleConnTimeout: 60 * time.Second},
+	Transport:     &http.Transport{MaxIdleConns: 40, MaxIdleConnsPerHost: 10, IdleConnTimeout: 60 * time.Second},
 }
+
+// antiFrameBust 注入到代理 HTML 的 <head> 最前面，阻止官方页面 JS 把顶层窗口跳出 iframe。
+// 智慧树播放页会在风控/路由切换时执行 top.location.href=... 强制跳转，这里覆盖这些跳转目标，
+// 用户始终留在项目页面的内嵌验证码窗口里。
+const antiFrameBust = `<script>
+(function(){
+  function swallow(){ return undefined; }
+  try{
+    // 屏蔽常见的 frame-busting 赋值；只在本窗口不是顶层时生效（即确实被 iframe 内嵌）。
+    if(window.top!==window.self){
+      Object.defineProperty(window,'top',{get:function(){return window.self;},configurable:true});
+      Object.defineProperty(window,'parent',{get:function(){return window.self;},configurable:true});
+      try{ Object.defineProperty(window,'opener',{get:swallow,set:swallow,configurable:true}); }catch(e){}
+    }
+  }catch(e){}
+  // 拦截 <a target=_top/_blank> 与 meta refresh 之外的顶层导航请求。
+  document.addEventListener('click',function(e){
+    var a=e.target&&e.target.closest?e.target.closest('a'):null;
+    if(a){ var t=(a.getAttribute('target')||'').toLowerCase(); if(t==='_top'||t==='_parent'){ a.setAttribute('target','_self'); } }
+  },true);
+})();
+</script>`
 
 // ZhsProxy 代理器，account → cookie 快照，mu 保护 jars。
 type ZhsProxy struct {
@@ -257,7 +279,7 @@ func (p *ZhsProxy) HandleRaw(w http.ResponseWriter, r *http.Request) {
 			base := pathProxy(dir, slug)
 			inject := `<base href="` + base + `">`
 			if idx := strings.Index(strings.ToLower(out), "<head>"); idx >= 0 {
-				out = out[:idx+6] + inject + out[idx+6:]
+				out = out[:idx+6] + antiFrameBust + inject + out[idx+6:]
 			}
 		}
 	}
@@ -350,7 +372,7 @@ func (p *ZhsProxy) HandlePath(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(strings.ToLower(ct), "html") {
 		base := "/proxy/zhs/p/" + url.PathEscape(slug) + "/" + host + "/"
 		if idx := strings.Index(strings.ToLower(out), "<head>"); idx >= 0 {
-			out = out[:idx+6] + `<base href="` + base + `">` + out[idx+6:]
+			out = out[:idx+6] + antiFrameBust + `<base href="` + base + `">` + out[idx+6:]
 		}
 	}
 	io.WriteString(w, out)

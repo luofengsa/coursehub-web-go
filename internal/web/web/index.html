@@ -43,7 +43,7 @@ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;backgroun
 .dash-acc-wrap{display:flex;align-items:center;gap:14px;margin-bottom:16px;padding:14px 18px;background:var(--surface);border:1px solid var(--stroke);border-radius:14px}
 .dash-acc-wrap b{font-size:15px}
 .global-acc{min-width:240px;width:260px;padding:10px 14px;font-size:16px;font-weight:600;background:var(--bg);color:var(--text);border:2px solid var(--hi);border-radius:10px;outline:none}
-.pill{display:inline-flex;align-items:center;gap:6px;border-radius:50px;padding:6px 12px;font-size:12px;font-weight:600;background:var(--surface);border:1px solid var(--stroke)}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:50px;padding:6px 12px;font-size:12px;font-weight:600;background:var(--surface);border:1px solid var(--stroke);white-space:nowrap}
 .pill .dot{width:7px;height:7px;border-radius:50%;background:var(--sub)}
 .pill.ok .dot{background:var(--ok)} .pill.err .dot{background:var(--err)}
 .grid{display:grid;gap:16px}
@@ -58,7 +58,7 @@ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;backgroun
 .spread{justify-content:space-between}
 .wrap{flex-wrap:wrap}
 .muted{color:var(--sub)} .small{font-size:12px}
-.btn{border:1px solid var(--stroke);background:var(--surface);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer;font-size:13px;font-weight:500}
+.btn{border:1px solid var(--stroke);background:var(--surface);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer;font-size:13px;font-weight:500;white-space:nowrap;flex-shrink:0}
 .btn:hover{border-color:var(--hi)} .btn.primary{background:var(--hi);color:var(--hi-fg);border-color:var(--hi)}
 .btn.danger{color:var(--err)} .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn.sm{padding:5px 10px;font-size:12px}
@@ -68,7 +68,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--stroke)}
 th{color:var(--sub);font-weight:600;font-size:12px}
 tr:last-child td{border-bottom:0}
-.tag{display:inline-block;padding:2px 9px;border-radius:50px;font-size:11px;font-weight:600;background:var(--bg);color:var(--sub)}
+.tag{display:inline-block;padding:2px 9px;border-radius:50px;font-size:11px;font-weight:600;background:var(--bg);color:var(--sub);white-space:nowrap}
 .tag.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
 .tag.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
 .tag.err{background:color-mix(in srgb,var(--err) 14%,transparent);color:var(--err)}
@@ -177,6 +177,26 @@ th,td{white-space:normal;overflow-wrap:anywhere}
   .fab{right:10px;bottom:calc(72px + env(safe-area-inset-bottom))}
   .fab button{padding:12px 16px;font-size:14px}
 }
+/* 按钮/标签等短文案禁止折成多行：自身不换行，在 flex 行里也不被压扁 */
+button,.btn,.tag,.pill,select{white-space:nowrap}
+.toolbar>.btn,.toolbar>button,.toolbar>select,.row>.btn,.row>button{flex-shrink:0}
+/* 移动端：任务队列 / 题库表格改为卡片式，避免横向滚动导致按钮出屏 */
+@media(max-width:600px){
+  .taskTable,.bankTable{min-width:0!important;width:100%!important;table-layout:auto!important}
+  .taskTable thead,.bankTable thead{display:none}
+  .taskTable,.taskTable tbody,.taskTable tr,.taskTable td,
+  .bankTable,.bankTable tbody,.bankTable tr,.bankTable td{display:block;width:100%!important}
+  .taskTable tr,.bankTable tr{background:var(--bg);border:1px solid var(--stroke);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+  .taskTable td,.bankTable td{border:0;padding:4px 0;white-space:normal!important;overflow:visible!important;text-overflow:clip!important;min-width:0!important;word-break:break-all;display:flex;align-items:center;gap:8px;text-align:left!important}
+  .taskTable td::before,.bankTable td::before{content:attr(data-label);font-size:11px;color:var(--sub);min-width:36px;flex-shrink:0}
+  .taskTable td.tt-name{font-weight:600;font-size:14px;display:block;padding-bottom:2px}
+  .taskTable td.tt-name::before,.taskTable td.tt-act::before,.bankTable td[data-label=""]::before{display:none}
+  .taskTable td.tt-act{display:block;width:100%!important;text-align:left!important}
+  .taskTable td.tt-act:empty{display:none}
+  .taskTable td.tt-prog .row{flex:1}
+  .taskTable .tt-msg{max-height:none}
+  .row>input,.row>select{min-width:0}
+}
 </style>
 </head>
 <body>
@@ -206,6 +226,6 @@ th,td{white-space:normal;overflow-wrap:anywhere}
     <button class="fab-sub" onclick="scrollTo({top:0,behavior:'smooth'})" title="回到顶部">↑ 顶部</button>
   </div>
 </div>
-<script src="app.js"></script>
+<script src="app.js?v=20261217e"></script>
 </body>
 </html>
