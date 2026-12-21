@@ -142,10 +142,10 @@ func TestHomeworkQueueAcceptsChaoxingCourseWork(t *testing.T) {
 		return nil
 	}
 	body := `{"action":"doHomework","name":"hw","account":"default",` +
-		`"keys":["cxhw:267063720:58405619"],` +
-		`"items":[{"key":"cxhw:267063720:58405619","name":"自然语言处理","platform":"chaoxing",` +
-		`"extra":{"url":"https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=58405619",` +
-		`"courseId":"267063720","clazzId":"154605333","cpi":"567513437","enc":"abc"}}]}`
+		`"keys":["cxhw:100000001:200000001"],` +
+		`"items":[{"key":"cxhw:100000001:200000001","name":"测试课程作业","platform":"chaoxing",` +
+		`"extra":{"url":"https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=200000001",` +
+		`"courseId":"100000001","clazzId":"300000001","cpi":"400000001","enc":"test"}}]}`
 	r := httptest.NewRequest("POST", "http://127.0.0.1:8090/api/tasks/submit", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -155,7 +155,7 @@ func TestHomeworkQueueAcceptsChaoxingCourseWork(t *testing.T) {
 	}
 	select {
 	case got := <-calls:
-		if len(got.keys) != 1 || got.keys[0] != "cxhw:267063720:58405619" || got.plat != "267063720" {
+		if len(got.keys) != 1 || got.keys[0] != "cxhw:100000001:200000001" || got.plat != "100000001" {
 			t.Fatalf("keys/extra 透传错误：%#v", got)
 		}
 	case <-time.After(2 * time.Second):

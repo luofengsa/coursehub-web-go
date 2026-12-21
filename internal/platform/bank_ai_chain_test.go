@@ -23,7 +23,7 @@ func TestLiveBankThenAI(t *testing.T) {
 	if !ai.Available() {
 		t.Fatal("AI 未启用")
 	}
-	// 题库缓存里没有的题（军事理论缓存 366 条，这题不在其中）。
+	// 使用一道通用示例题验证题库未命中时回退 AI。
 	title := "自然语言处理(NLP)在人工智能中属于哪一范畴？"
 	qtype := 1
 

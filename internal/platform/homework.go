@@ -588,8 +588,8 @@ func answerIDsToText(ans string, optIDs, optTexts []string) string {
 }
 
 // homeworkAnswerJSON 把答案序列化为合法 JSON 字符串字面量。
-// 多选答案是逗号分隔的选项ID列表（如 "482686805,482686813"），必须整体加引号；
-// 旧代码只给填空加引号，多选直接拼出 "answer":482686805,482686813 导致服务端 parse number key error。
+// 多选答案是逗号分隔的选项ID列表（如 "100001,100002"），必须整体加引号；
+// 旧代码只给填空加引号，多选直接拼出 "answer":100001,100002 导致服务端 parse number key error。
 func homeworkAnswerJSON(ans string) string {
 	b, _ := json.Marshal(ans)
 	return string(b)

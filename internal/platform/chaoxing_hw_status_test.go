@@ -16,12 +16,15 @@ func TestLiveCheckHomeworkStatus(t *testing.T) {
 	if os.Getenv("CX_BRUSH_LIVE") != "1" {
 		t.Skip("设置 CX_BRUSH_LIVE=1 启用")
 	}
-	courseID := "267118679"
-	classID := "154763928"
-	cpi := "567513437"
-	workID := "58534890"
-	answerID := "56548009"
-	enc := "8903383261bf92e967824ff28aa7e0f1"
+	courseID := os.Getenv("CX_HW_COURSE_ID")
+	classID := os.Getenv("CX_HW_CLASS_ID")
+	cpi := os.Getenv("CX_HW_CPI")
+	workID := os.Getenv("CX_HW_WORK_ID")
+	answerID := os.Getenv("CX_HW_ANSWER_ID")
+	enc := os.Getenv("CX_HW_ENC")
+	if courseID == "" || classID == "" || cpi == "" || workID == "" || answerID == "" || enc == "" {
+		t.Skip("设置 CX_HW_COURSE_ID/CX_HW_CLASS_ID/CX_HW_CPI/CX_HW_WORK_ID/CX_HW_ANSWER_ID/CX_HW_ENC 后启用")
+	}
 	root, _ := os.Getwd()
 	slug := os.Getenv("CX_SLUG")
 	if slug == "" {

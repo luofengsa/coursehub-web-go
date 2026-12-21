@@ -737,7 +737,7 @@ func (s *Server) InvalidateVerify() {
 }
 
 // updateRepo 更新检查的 GitHub 仓库（构建时可用 -ldflags "-X coursehub/internal/web.updateRepo=..." 覆盖）。
-var updateRepo = "qzuser/coursehub-web-go"
+var updateRepo = "luofengsa/coursehub-web-go"
 
 func (s *Server) checkUpdate() map[string]interface{} {
 	const cur = "1.0.0"
