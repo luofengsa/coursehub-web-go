@@ -36,19 +36,21 @@ type capBrowserSession struct {
 	ns      string
 	name    string
 
-	mu      sync.Mutex
-	state   string // starting | captcha | passed | error | closed
-	message string
-	stage   string // 当前阶段文案，供前端实时显示进度
-	prompt  string
-	shot    []byte
-	shotW   int
-	shotH   int
-	rectX   float64
-	rectY   float64
-	rectW   float64
-	rectH   float64
-	updated int64
+	mu          sync.Mutex
+	state       string // starting | captcha | passed | error | closed
+	message     string
+	stage       string // 当前阶段文案，供前端实时显示进度
+	taskID      string // 验证通过后自动续跑生成的任务 ID
+	autoResumed bool
+	prompt      string
+	shot        []byte
+	shotW       int
+	shotH       int
+	rectX       float64
+	rectY       float64
+	rectW       float64
+	rectH       float64
+	updated     int64
 }
 
 func NewCaptchaBrowserMgr(s *Server) *CaptchaBrowserMgr {
@@ -61,6 +63,7 @@ func (s *capBrowserSession) snapshot() map[string]interface{} {
 	m := map[string]interface{}{
 		"id": s.id, "state": s.state, "message": s.message, "prompt": s.prompt,
 		"updatedAt": s.updated, "stage": s.stage,
+		"taskId": s.taskID, "autoResumed": s.autoResumed,
 	}
 	if len(s.shot) > 0 && s.state == "captcha" {
 		m["image"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(s.shot)
@@ -302,9 +305,10 @@ func (m *CaptchaBrowserMgr) runStart(sess *capBrowserSession) error {
 		m.syncCookiesFromBrowser(sess, r)
 		sess.mu.Lock()
 		sess.state = "passed"
-		sess.message = "页面未弹出验证码（可能已无需验证），可直接点「确认已过并继续任务」"
+		sess.message = "页面未弹出验证码，正在自动继续任务"
 		sess.updated = time.Now().UnixMilli()
 		sess.mu.Unlock()
+		m.autoResume(sess)
 		return nil
 	}
 	return fmt.Errorf("未等到验证码弹窗（页面可能未正常加载或需重新登录）")
@@ -435,6 +439,7 @@ func (m *CaptchaBrowserMgr) Click(itemID string, x, y float64) (map[string]inter
 		sess.updated = time.Now().UnixMilli()
 		sess.shot = nil
 		sess.mu.Unlock()
+		m.autoResume(sess)
 		return sess.snapshot(), nil
 	}
 	sess.mu.Lock()
@@ -503,22 +508,65 @@ func (m *CaptchaBrowserMgr) syncCookiesFromBrowser(sess *capBrowserSession, r ab
 	_ = os.WriteFile(filepath.Join(dir, "cookies.json"), b, 0644)
 }
 
+// autoResume 在本项目验证码浏览器内验证通过后，自动确认记录并续跑原任务。
+// 只有验证码是在项目外（官方网页/APP/其他浏览器）完成时，才需要前端手动点确认。
+func (m *CaptchaBrowserMgr) autoResume(sess *capBrowserSession) {
+	tid, err := m.server.confirmCaptcha(sess.id)
+	sess.mu.Lock()
+	if err != nil {
+		sess.message = "验证通过，但自动续跑失败：" + err.Error()
+	} else {
+		sess.taskID = tid
+		sess.autoResumed = true
+		sess.message = "验证通过，已自动继续任务 " + tid
+	}
+	sess.updated = time.Now().UnixMilli()
+	sess.mu.Unlock()
+	// 自动续跑成功后关闭验证码浏览器会话，释放资源；状态保留 passed 供前端显示结果。
+	if err == nil {
+		m.mu.Lock()
+		_, exists := m.sessions[sess.id]
+		m.mu.Unlock()
+		if exists {
+			go m.Close(sess.id)
+		}
+	}
+}
+
 // Close 关闭并清理某条验证码的浏览器会话。
 func (m *CaptchaBrowserMgr) Close(itemID string) {
 	m.mu.Lock()
 	sess := m.sessions[itemID]
-	delete(m.sessions, itemID)
-	m.mu.Unlock()
 	if sess == nil {
+		m.mu.Unlock()
 		return
 	}
+	sess.mu.Lock()
+	passed := sess.state == "passed"
+	sess.mu.Unlock()
+	if !passed {
+		delete(m.sessions, itemID)
+	}
+	m.mu.Unlock()
 	r := abRunner{ns: sess.ns, sess: sess.name}
 	_, _ = r.run(10*time.Second, "close")
 	sess.mu.Lock()
-	sess.state = "closed"
+	if sess.state != "passed" {
+		sess.state = "closed"
+	}
 	sess.shot = nil
 	sess.updated = time.Now().UnixMilli()
 	sess.mu.Unlock()
+	// passed 状态短期保留，供前端轮询到“已自动续刷”的结果；60 秒后再清理会话映射。
+	if passed {
+		time.AfterFunc(60*time.Second, func() {
+			m.mu.Lock()
+			if m.sessions[itemID] == sess {
+				delete(m.sessions, itemID)
+			}
+			m.mu.Unlock()
+		})
+	}
 }
 
 // urlQueryEscape 只转义必要字符（rac 本身是字母数字串，安全）。

@@ -515,25 +515,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				out = core.M("ok", true, "task_id", tid)
 			}
 		case "/api/captcha/confirm":
-			// 用户确认已手动过验证码：标记该条已处理，并用原任务 payload 重新入队继续。
+			// 手动确认入口：用于在项目外（官方网页/APP/其他浏览器）完成验证码后的续跑；
+			// 本项目内嵌验证码浏览器通过后会自动调用 confirmCaptcha，无需用户再点。
 			id := core.JStr(d, "id")
-			item, ok := s.captchaStore.Resolve(id)
-			if !ok {
-				out = core.M("ok", false, "message", "验证码记录不存在或已处理")
-				break
-			}
-			payload := item.Payload
-			if payload == nil {
-				out = core.M("ok", false, "message", "该验证码没有可续跑的任务参数")
-				break
-			}
-			name := item.TaskName
-			tid, err := s.submitTask(name, payload)
+			tid, err := s.confirmCaptcha(id)
 			if err != nil {
 				out = core.M("ok", false, "message", err.Error())
 			} else {
 				s.captchaBrowser.Close(id)
-				s.log("info", "验证码已确认，任务 "+tid+" 继续运行")
 				out = core.M("ok", true, "task_id", tid)
 			}
 		case "/api/captcha/clear-resolved":
@@ -936,6 +925,25 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		return herr
 	}
 	return fmt.Errorf("未知动作：%s", action)
+}
+
+// confirmCaptcha 标记验证码记录已处理，并用保存的原任务 payload 重新提交续跑。
+// 返回新的（或复用的）任务 ID；调用方负责关闭对应验证码浏览器会话（如有）。
+func (s *Server) confirmCaptcha(id string) (string, error) {
+	item, ok := s.captchaStore.Resolve(id)
+	if !ok {
+		return "", fmt.Errorf("验证码记录不存在或已处理")
+	}
+	payload := item.Payload
+	if payload == nil {
+		return "", fmt.Errorf("该验证码没有可续跑的任务参数")
+	}
+	tid, err := s.submitTask(item.TaskName, payload)
+	if err != nil {
+		return "", err
+	}
+	s.log("info", "验证码已确认，任务 "+tid+" 继续运行")
+	return tid, nil
 }
 
 // submitTask 统一的任务提交入口（校验 + 智慧树互斥 + 入队 + 保存 payload）。
