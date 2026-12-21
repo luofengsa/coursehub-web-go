@@ -23,8 +23,7 @@ func brushPayload(account, platform string, keys ...string) map[string]interface
 
 // 重复提交同一账号同平台、课程键重叠的任务时复用已有任务，不再堆积重复 queued。
 func TestSubmitTaskDeduplicatesOverlap(t *testing.T) {
-	srv := NewServer(t.TempDir())
-	defer srv.queue.Close()
+	srv := newTestServer(t)
 	started := make(chan struct{}, 4)
 	release := make(chan struct{})
 	srv.CoursesFn = func(platform, account string, deep bool) ([]core.CourseRow, error) {
@@ -80,8 +79,7 @@ func TestSubmitTaskDeduplicatesOverlap(t *testing.T) {
 
 // 重启恢复前应清理重复排队任务、补齐旧任务的平台通道。
 func TestPrepareQueuedTasksCleansDuplicatesAndSetsLane(t *testing.T) {
-	srv := NewServer(t.TempDir())
-	defer srv.queue.Close()
+	srv := newTestServer(t)
 	release := make(chan struct{})
 	fn := func(t *core.Task, cb func(string, float64, string)) error {
 		<-release

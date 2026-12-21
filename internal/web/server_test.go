@@ -16,6 +16,15 @@ import (
 	"coursehub/internal/core"
 )
 
+// newTestServer 创建使用临时目录的测试 Server，并注册任务队列清理，
+// 避免 flushLoop 在 TempDir 清理后仍写 tasks.json 造成目录非空失败。
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	srv := NewServer(t.TempDir())
+	t.Cleanup(func() { srv.queue.Close() })
+	return srv
+}
+
 func TestCSRFGuard(t *testing.T) {
 	handler := csrfGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -74,7 +83,7 @@ func TestCSRFGuard(t *testing.T) {
 // TestDoHomeworkCancellationHook runTask 把任务的取消状态作为 stop 钩子传给 DoHomeworkFn，
 // 且 keys/cb 等请求参数按原样透传。
 func TestDoHomeworkCancellationHook(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 	type invocation struct {
 		keys []string
 		stop func() bool
@@ -116,7 +125,7 @@ func TestHomeworkQueueRejectsUnsupportedSelection(t *testing.T) {
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
-			srv := NewServer(t.TempDir())
+			srv := newTestServer(t)
 			r := httptest.NewRequest("POST", "http://127.0.0.1/api/tasks/submit",
 				strings.NewReader(`{"action":"doHomework",`+input+`}`))
 			r.Header.Set("Content-Type", "application/json")
@@ -131,7 +140,7 @@ func TestHomeworkQueueRejectsUnsupportedSelection(t *testing.T) {
 
 // TestHomeworkQueueAcceptsChaoxingCourseWork 学习通课程作业（cxhw:）应能入本地答题队列。
 func TestHomeworkQueueAcceptsChaoxingCourseWork(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 	type invocation struct {
 		keys []string
 		plat string
@@ -166,7 +175,7 @@ func TestHomeworkQueueAcceptsChaoxingCourseWork(t *testing.T) {
 // TestExplicitErrorStatuses 坏输入/上游错误返回明确状态（400/502），而非被通用 error 映射强制 404；
 // 未知路由仍 404。
 func TestExplicitErrorStatuses(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 
 	// 无效档案名创建 -> 400，且不泄漏原始错误细节。
 	r := httptest.NewRequest("POST", "http://127.0.0.1:8090/api/accounts/create", strings.NewReader(`{"name":".."}`))
@@ -212,7 +221,7 @@ func TestExplicitErrorStatuses(t *testing.T) {
 
 // TestVerifyAccountFilter verify?account= 只回指定档案，供前端按账号刷新登录态。
 func TestVerifyAccountFilter(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 	srv.VerifyFn = func() []map[string]interface{} {
 		return []map[string]interface{}{
 			core.M("slug", "a", "zhs", "VALID"),
@@ -238,7 +247,7 @@ func TestVerifyAccountFilter(t *testing.T) {
 
 // TestLogsCursor logs 带单调递增 id，after 游标只返回新日志，next 为本批最大 id。
 func TestLogsCursor(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 	srv.log("info", "one")
 	first := srv.logsAfter("")
 	logs, _ := first["logs"].([]map[string]interface{})
@@ -259,7 +268,7 @@ func TestLogsCursor(t *testing.T) {
 // TestInvalidateVerify 登录态变化后 InvalidateVerify 必须让 30 秒缓存立即失效，
 // 下一次 verify 重新调用 VerifyFn —— 保证扫码/密码登录后页面能看到最新三态。
 func TestInvalidateVerify(t *testing.T) {
-	srv := NewServer(t.TempDir())
+	srv := newTestServer(t)
 	calls := 0
 	srv.VerifyFn = func() []map[string]interface{} {
 		calls++
@@ -288,6 +297,7 @@ func TestInvalidateVerify(t *testing.T) {
 func TestScanAllAccounts(t *testing.T) {
 	root := t.TempDir()
 	srv := NewServer(root)
+	t.Cleanup(func() { srv.queue.Close() })
 	slugs := []string{"accA", "accB"}
 	for _, slug := range slugs {
 		if _, err := srv.profiles.Create(slug); err != nil {

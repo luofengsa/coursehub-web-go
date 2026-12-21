@@ -22,6 +22,7 @@ func TestBrushJobsReadsConfig(t *testing.T) {
 	ini := "[plats]\nchaoxing_jobs = 8\nzhs_jobs = 6\nicve_jobs = 3\n"
 	_ = os.WriteFile(filepath.Join(dataDir, "config.ini"), []byte(ini), 0644)
 	s := NewServer(dir)
+	t.Cleanup(func() { s.queue.Close() })
 	cases := map[string]int{"chaoxing": 8, "zhs": 6, "icve": 3, "unknown": 8} // 未知平台默认用 chaoxing_jobs
 	for plat, want := range cases {
 		if got := s.brushJobs(plat); got != want {
@@ -31,6 +32,7 @@ func TestBrushJobsReadsConfig(t *testing.T) {
 	// 越界钳制
 	_ = os.WriteFile(filepath.Join(dataDir, "config.ini"), []byte("[plats]\nchaoxing_jobs = 99\n"), 0644)
 	s2 := NewServer(dir)
+	t.Cleanup(func() { s2.queue.Close() })
 	if got := s2.brushJobs("chaoxing"); got != 32 {
 		t.Errorf("clamp high: got %d, want 32", got)
 	}
@@ -43,6 +45,7 @@ func TestRunTaskBrushCoursesConcurrent(t *testing.T) {
 	_ = os.MkdirAll(dataDir, 0755)
 	_ = os.WriteFile(filepath.Join(dataDir, "config.ini"), []byte("[plats]\nchaoxing_jobs = 4\n"), 0644)
 	s := NewServer(dir)
+	t.Cleanup(func() { s.queue.Close() })
 	const wantJobs = 4
 	const courseCount = 12
 

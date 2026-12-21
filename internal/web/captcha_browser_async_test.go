@@ -15,6 +15,7 @@ import (
 func TestCaptchaStartReturnsImmediately(t *testing.T) {
 	root := t.TempDir()
 	s := NewServer(root)
+	t.Cleanup(func() { s.queue.Close() })
 	// 写一个待处理验证码记录（zhs + rac），确保能通过 Start 前置校验。
 	st := core.NewCaptchaStore(root)
 	st.AddRac("test-account", "zhs", "brush", "测试刷课", "触发平台风控（code=-12：需要弹出滑块验证）", "RAC123", map[string]interface{}{"action": "brush"})
