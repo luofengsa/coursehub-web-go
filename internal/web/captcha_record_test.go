@@ -12,6 +12,7 @@ import (
 func TestBrushCaptchaRecorded(t *testing.T) {
 	root := t.TempDir()
 	s := NewServer(root)
+	t.Cleanup(func() { s.queue.Close() })
 	s.CoursesFn = func(platform, account string, deep bool) ([]core.CourseRow, error) {
 		return []core.CourseRow{{
 			Platform: "zhs", Key: "k1", Name: "[知到] 测试课",
@@ -59,6 +60,7 @@ func TestBrushCaptchaRecorded(t *testing.T) {
 func TestCourseScanCaptchaRecorded(t *testing.T) {
 	root := t.TempDir()
 	s := NewServer(root)
+	t.Cleanup(func() { s.queue.Close() })
 	s.CoursesFn = func(platform, account string, deep bool) ([]core.CourseRow, error) {
 		return nil, errors.New("需要验证码（-12）")
 	}

@@ -918,7 +918,14 @@ function paintCapBox(idx){
     box.innerHTML='<button class="btn primary" onclick="startCaptchaSession('+idx+')">⚑ 启动验证码</button> <span class="small muted">启动后此处只显示验证码弹窗，按提示点击图片即可</span>';
     return;
   }
-  if(s.state==='starting'){ box.innerHTML='<span class="small muted">⏳ '+(esc(s.stage||'正在启动验证码浏览器…'))+'</span><div class="small muted" style="margin-top:4px">无需刷新页面，捕获到验证码后会自动显示图片。</div>'; capEnsurePoll(it.id, idx); return; }
+  if(s.state==='starting'){
+    const pct=Math.max(0,Math.min(100,Number(s.progress)||0));
+    box.innerHTML=`<div class="row spread" style="gap:8px"><span class="small muted">⏳ ${esc(s.stage||'正在启动验证码浏览器…')}</span><span class="small muted">${pct}%</span></div>
+      <div class="bar" style="height:8px;margin:8px 0"><i style="width:${pct}%;transition:width .25s ease"></i></div>
+      <div class="small muted">无需刷新页面，捕获到验证码后会自动显示图片。</div>`;
+    capEnsurePoll(it.id, idx);
+    return;
+  }
   if(s.state==='clicking'){ box.innerHTML='<span class="small muted">点击处理中…</span>'; return; }
   if(s.state==='captcha'){
     box.innerHTML=`<div class="small" style="margin-bottom:6px">按提示点击图片：<b>${esc(s.prompt||'')}</b></div>

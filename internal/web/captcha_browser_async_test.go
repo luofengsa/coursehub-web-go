@@ -15,6 +15,7 @@ import (
 func TestCaptchaStartReturnsImmediately(t *testing.T) {
 	root := t.TempDir()
 	s := NewServer(root)
+	t.Cleanup(func() { s.queue.Close() })
 	// 写一个待处理验证码记录（zhs + rac），确保能通过 Start 前置校验。
 	st := core.NewCaptchaStore(root)
 	st.AddRac("test-account", "zhs", "brush", "测试刷课", "触发平台风控（code=-12：需要弹出滑块验证）", "RAC123", map[string]interface{}{"action": "brush"})
@@ -37,5 +38,8 @@ func TestCaptchaStartReturnsImmediately(t *testing.T) {
 	}
 	if stage, _ := sess["stage"].(string); stage == "" {
 		t.Fatal("Start 应带阶段文案供前端显示进度")
+	}
+	if p, ok := sess["progress"].(int); !ok || p <= 0 || p > 100 {
+		t.Fatalf("Start 应带 0-100 的初始进度，实际 %#v", sess["progress"])
 	}
 }
