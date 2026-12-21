@@ -27,7 +27,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.1.0"
+const appVersion = "1.1.1"
 
 // Server Web 服务。
 type Server struct {

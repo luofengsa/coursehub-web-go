@@ -24,6 +24,12 @@ func TestCaptchaStartReturnsImmediately(t *testing.T) {
 		t.Fatal("验证码记录未写入")
 	}
 	mgr := NewCaptchaBrowserMgr(s)
+	block := make(chan struct{})
+	mgr.runStartFn = func(*capBrowserSession) error {
+		<-block
+		return nil
+	}
+	defer close(block)
 	begin := time.Now()
 	sess, err := mgr.Start(items[0].ID)
 	elapsed := time.Since(begin)
