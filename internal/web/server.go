@@ -449,6 +449,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		d := core.JObj(parsed)
 		switch path {
+		case "/api/ai/models":
+			out, status = s.aiModels(d)
 		case "/api/bank/edit":
 			err := core.BankEdit(s.root, core.JStr(d, "source"), core.JStr(d, "oldKey"), core.JStr(d, "newKey"), core.JStr(d, "answer"))
 			if err != nil {

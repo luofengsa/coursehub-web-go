@@ -1803,7 +1803,7 @@ const CFG_DESC={
   enable:'是否启用作业功能。', threshold:'作业达标分数阈值。', max_submit:'单份作业最大提交次数。', require_all:'要求全部题目都有答案才提交（避免缺答被判错）。',
   enabled:'启用题库/AI/验证码自动通关。', token:'题库 API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
   url:'题库查询接口地址。', endpoint:'AI 接口地址(OpenAI 兼容，含 /v1)。', key:'AI API 密钥（脱敏显示；不改请保持原样，填新值才会覆盖）。',
-  model:'AI 模型名。', backup_providers:'备用 AI 服务商 JSON（主服务失败时切换）。', batch:'AI 一次批量提问的题数，1=逐题。',
+  model:'AI 模型名；点「获取模型列表」会从接口 /models 加载候选，可下拉选择，也保留手动输入。', backup_providers:'备用 AI 服务商 JSON（主服务失败时切换）。', batch:'AI 一次批量提问的题数，1=逐题。',
   min_interval:'AI 两次请求最小间隔(秒)，防限流。', image_mode:'题目含图片时的处理模式。', query_delay:'AI 单题补问延迟(秒)。',
   ocr_url:'验证码 OCR 服务地址（配合验证码自动通关）。', verbose:'是否输出详细日志。', color:'日志是否带颜色。'
 };
@@ -1827,12 +1827,17 @@ async function pageSettings(){
   const order=['zhs','icve','chaoxing','global','homework','bank'];
   const groups={}; items.forEach(f=>{(groups[f.platform||'global']=groups[f.platform||'global']||[]).push(f);});
   const keys=order.filter(k=>groups[k]).concat(Object.keys(groups).filter(k=>!order.includes(k)));
-  const field=f=>`<div style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-    <div class="row"><label style="min-width:190px">${esc(f.label)}${f.locked?' 🔒':''}${f.secret?' <span class="small muted">(密钥)</span>':''}</label>
+  const field=f=>{
+    const isAIModel=f.section==='ai_answer'&&f.key==='model';
+    const isAIEndpoint=f.section==='ai_answer'&&f.key==='endpoint';
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div class="row"${isAIModel?' style="flex-wrap:wrap"':''}><label style="min-width:190px">${esc(f.label)}${f.locked?' 🔒':''}${f.secret?' <span class="small muted">(密钥)</span>':''}</label>
     ${f.type==='bool'?`<input type="checkbox" data-k="${esc(f.key)}" data-s="${esc(f.section)}" ${f.value==='true'?'checked':''} ${f.locked?'disabled':''}>`
-      :`<input type="${f.secret?'password':'text'}" data-k="${esc(f.key)}" data-s="${esc(f.section)}" value="${esc(f.value)}" style="flex:1;padding:7px" ${f.locked?'disabled':''}${f.secret?' placeholder="不改请保持原样"':''}${f.key==='device_tag'?' list="deviceTagPresets"':''}>`}</div>
+      :`<input type="${f.secret?'password':'text'}" data-k="${esc(f.key)}" data-s="${esc(f.section)}" value="${esc(f.value)}" style="flex:1;min-width:0;padding:7px" ${f.locked?'disabled':''}${f.secret?' placeholder="不改请保持原样"':''}${f.key==='device_tag'?' list="deviceTagPresets"':''}${isAIModel?' list="aiModelList" autocomplete="off" placeholder="可点右侧获取模型列表"':''}${isAIEndpoint?' oninput="clearAIModelChoices()"':''}>${isAIModel?'<button type="button" class="btn sm" id="aiModelFetchBtn" onclick="fetchAIModels()" title="请求接口的 /models 获取可选模型">获取模型列表</button>':''}`}</div>
     ${CFG_DESC[f.key]?`<div class="small muted" style="margin-left:190px;margin-top:2px;line-height:1.4">${esc(CFG_DESC[f.key])}</div>`:''}
+    ${isAIModel?'<div class="small muted ai-model-status" id="aiModelStatus"></div>':''}
     </div>`;
+  };
   $('cfgList').className='';
   $('cfgList').innerHTML=keys.map(k=>`<div class="section" style="margin-bottom:20px">
     <h3 style="font-size:14px;color:var(--hi);border-left:3px solid var(--hi);padding-left:10px;margin-bottom:4px">${esc(PLAT_NAMES[k]||k)}</h3>
@@ -1845,7 +1850,49 @@ async function pageSettings(){
     <option value="Chrome/131-MacBook-Pro"></option>
     <option value="Chrome/129-Win10-Study03"></option>
     <option value="Safari/17-iPad-Air"></option>
-  </datalist>`;
+  </datalist><datalist id="aiModelList"></datalist>`;
+  window._AI_MODELS=[];
+  const st=$('aiModelStatus'); if(st) st.textContent='可从接口获取模型列表；获取后会作为模型输入框的下拉候选，也保留手动输入。';
+}
+function clearAIModelChoices(){
+  window._AI_MODELS=[];
+  const dl=$('aiModelList'); if(dl) dl.innerHTML='';
+  const st=$('aiModelStatus'); if(st) st.textContent='AI 接口地址已修改，请重新点「获取模型列表」。';
+}
+async function fetchAIModels(){
+  const model=document.querySelector('#cfgList [data-s="ai_answer"][data-k="model"]');
+  const endpointEl=document.querySelector('#cfgList [data-s="ai_answer"][data-k="endpoint"]');
+  const keyEl=document.querySelector('#cfgList [data-s="ai_answer"][data-k="key"]');
+  const btn=$('aiModelFetchBtn'), st=$('aiModelStatus');
+  if(!model||!endpointEl) return;
+  const endpoint=(endpointEl.value||'').trim();
+  if(!endpoint){ if(st) st.textContent='请先填写 AI 接口地址。'; toast('请先填写 AI 接口地址'); endpointEl.focus(); return; }
+  if(btn){ if(btn.disabled) return; btn.disabled=true; btn.textContent='获取中…'; }
+  if(st) st.textContent='正在请求 '+endpoint.replace(/https?:\/\//,'')+'/models …';
+  try{
+    const d=await post('/api/ai/models',{endpoint,key:keyEl?keyEl.value:''});
+    if(!d||d.ok!==true||!Array.isArray(d.models)){
+      const msg=(d&&(d.error||d.message))||'获取模型列表失败';
+      if(st) st.textContent='获取失败：'+msg;
+      toast('获取失败：'+msg);
+      return;
+    }
+    const models=[...new Set(d.models.map(x=>String(x||'').trim()).filter(Boolean))];
+    window._AI_MODELS=models;
+    const dl=$('aiModelList'); if(dl) dl.innerHTML=models.map(m=>`<option value="${esc(m)}"></option>`).join('');
+    const cur=(model.value||'').trim();
+    let picked='';
+    if(!cur && models.length){ model.value=models[0]; picked=models[0]; }
+    if(st){
+      st.textContent=`已获取 ${models.length} 个模型`;
+      if(picked) st.textContent+=`，已自动填入「${picked}」`;
+      else if(cur && !models.includes(cur)) st.textContent+='；当前填写的模型不在列表中，可清空后从下拉重新选择';
+      else st.textContent+='；点击模型输入框即可从下拉列表选择';
+    }
+    toast(`已获取 ${models.length} 个模型`+(picked?'，已自动选择 '+picked:''));
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent='获取模型列表'; }
+  }
 }
 async function saveCfg(){
   const items=[...document.querySelectorAll('#cfgList [data-k]')].map(el=>({section:el.dataset.s,key:el.dataset.k,value:el.type==='checkbox'?(el.checked?'true':'false'):el.value}));
