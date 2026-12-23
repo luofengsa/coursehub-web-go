@@ -899,45 +899,43 @@ let CAP_POLL={};    // 验证码 id → 轮询定时器（starting 状态下自�
 let _capSig='';     // 待处理验证码签名（全局轮询对比，变化时自动刷新验证码页）
 
 /* ---------- 学习通签到 ---------- */
-const SIGNIN={acc:'',items:[],warnings:[],cache:[],busy:false,stream:null,scanTimer:null,loadedKey:'',watchInitialized:false,watchLastCache:''};
+const SIGNIN={items:[],warnings:[],cache:[],busy:false,stream:null,scanTimer:null,contScanning:false,offerBusy:false,scanLastText:'',scanLastAt:0,loadedKey:'',watchInitialized:false,watchLastCache:''};
 
-function signinAccount(){
-  const valid=ACCOUNTS.map(a=>a.slug);
-  if(SIGNIN.acc&&valid.includes(SIGNIN.acc)) return SIGNIN.acc;
-  if(selectedAccount&&valid.includes(selectedAccount)){ SIGNIN.acc=selectedAccount; return selectedAccount; }
-  const best=ACCOUNTS.find(a=>a.chaoxing===true||a.chaoxing==='VALID')||ACCOUNTS[0];
-  SIGNIN.acc=best?best.slug:'';
-  return SIGNIN.acc;
+function validSigninAccounts(){ return ACCOUNTS.filter(a=>a.chaoxing==='VALID'); }
+
+function signinAccLabel(a){
+  const nm=(a&&a.name)||(a&&a.slug)||'';
+  const slug=(a&&a.slug)||'';
+  return nm&&nm!==slug?nm+' ('+slug+')':slug||nm;
 }
 
 async function pageSignin(){
   await loadAccounts();
-  const acc=signinAccount();
-  const opts=ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===acc?'selected':''}>${esc(a.name)} (${esc(a.slug)})</option>`).join('');
+  const valid=validSigninAccounts();
+  const invalid=ACCOUNTS.filter(a=>a.chaoxing!=='VALID');
   $('content').innerHTML=`
     <div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
-      <div class="row wrap" style="gap:10px;align-items:center">
-        <b>学习通账号</b>
-        <select id="sigAcc" onchange="onSigninAccountChange(this.value)" style="min-width:220px">${opts||'<option value="">没有账号</option>'}</select>
-        <button class="btn primary" onclick="loadSigninActivities()">↻ 扫描进行中签到</button>
-        <span id="sigScanStatus" class="small muted"></span>
+      <div class="row spread wrap" style="gap:8px;align-items:center">
+        <div><b style="font-size:15px">✅ 有效学习通账号（可多选）</b><div class="small muted" style="margin-top:3px">只列出学习通登录态 <code>VALID</code> 的账号；勾选顺序就是签到排队顺序。扫描活动、手动提交、持续扫码都作用于这里勾选的账号。</div></div>
+        <div class="row wrap" style="gap:6px">
+          <button class="btn sm" onclick="setSignWatchAccounts(true)">全选有效</button>
+          <button class="btn sm" onclick="setSignWatchAccounts(false)">清空</button>
+          <button class="btn sm" onclick="refreshSigninAccounts()">↻ 检测登录态</button>
+          <button class="btn sm primary" onclick="loadSigninActivities()">↻ 扫描所选账号签到</button>
+        </div>
       </div>
-      <div class="small muted" style="margin-top:8px">二维码 enc 来自教师投屏二维码（有时效）。可以扫描教师投屏二维码，或把二维码内容 / enc 粘贴到下方，由本系统直接模拟扫码提交；账号登录态使用本机已保存的学习通 Cookie。</div>
+      <div id="sigValidAccounts" class="row wrap" style="gap:6px 8px;margin-top:10px">
+        ${valid.length?valid.map(a=>`<label class="tag" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:5px 10px;font-weight:500"><input type="checkbox" class="sig-watch-acc" value="${esc(a.slug)}" checked style="width:14px!important;height:14px!important;padding:0!important;margin:0;accent-color:var(--hi)">${esc(signinAccLabel(a))}</label>`).join(''):'<span class="tag err">没有学习通登录态有效的账号，请先到「平台登录」完成学习通登录</span>'}
+      </div>
+      ${invalid.length?`<div class="small muted" style="margin-top:8px">已隐藏 ${invalid.length} 个登录态无效/未登录账号：${esc(invalid.map(a=>a.name||a.slug).join('、'))}</div>`:''}
+      <div class="row wrap" style="margin-top:8px"><span id="sigScanStatus" class="small muted"></span></div>
     </div>
     <div class="card" style="margin-bottom:16px;border-left:3px solid var(--ok)">
       <div class="row spread wrap" style="gap:8px;align-items:center">
         <div><b style="font-size:16px">📹 持续扫码 · 一人扫码，多账号签到</b><div class="small muted" style="margin-top:3px">镜头持续识别老师二维码；每次识别到新码自动写入项目本地缓存 <code>web-data/sign-qr-cache.json</code>，并按勾选账号顺序排队模拟扫码。无需截图文件夹。</div></div>
         <span id="sigContTag" class="tag">未开启</span>
       </div>
-      <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--stroke);border-radius:10px;background:var(--bg)">
-        <div class="row spread wrap" style="gap:8px;align-items:center">
-          <b>👥 自动签到账号（按勾选顺序逐个排队）</b>
-          <div class="row" style="gap:6px"><button class="btn sm" onclick="setSignWatchAccounts(true)">全选</button><button class="btn sm" onclick="setSignWatchAccounts(false)">清空</button></div>
-        </div>
-        <div id="sigWatchAccounts" class="row wrap" style="gap:6px 8px;margin-top:8px">
-          ${ACCOUNTS.map(a=>`<label class="tag" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:5px 10px;font-weight:500"><input type="checkbox" class="sig-watch-acc" value="${esc(a.slug)}" ${(a.chaoxing===true||a.chaoxing==='VALID')?'checked':''} style="width:14px!important;height:14px!important;padding:0!important;margin:0;accent-color:var(--hi)">${esc(a.name&&a.name!==a.slug?a.name+' ('+a.slug+')':a.slug)}</label>`).join('')}
-        </div>
-      </div>
+      <div class="small muted" style="margin-top:10px">👥 目标账号使用本页顶部勾选的有效学习通账号（按勾选顺序逐个排队）；修改勾选后立即对下一次扫码生效。</div>
       <div class="grid g2" style="margin-top:12px;align-items:start">
         <div>
           <div class="row wrap" style="gap:8px;align-items:center">
@@ -957,11 +955,11 @@ async function pageSignin(){
     </div>
     <div class="grid g2">
       <div class="card">
-        <h3>📷 二维码签到 / 模拟扫码提交</h3>
-        <p class="desc">支持完整 <code>SIGNIN:...</code> 二维码原串、含 activeId/enc 的链接，或直接填写 enc（可配合右侧进行中活动）。</p>
+        <h3>📷 二维码签到 / 手动上传提交</h3>
+        <p class="desc">支持完整 <code>SIGNIN:...</code> 二维码原串、含 activeId/enc 的链接，或直接填写 enc；提交后保存到项目缓存并给顶部勾选的多个账号排队。</p>
         <textarea id="sigQrInput" placeholder="示例：SIGNIN:activeId=269000001&uid=...&enc=...-2&#10;也可以粘贴 https://...?...&enc=... 或 enc=..." style="min-height:100px"></textarea>
         <div class="row wrap" style="gap:8px;margin-top:10px">
-          <button class="btn primary" id="sigSubmitBtn" onclick="submitSigninQR()">🚀 模拟扫码提交</button>
+          <button class="btn primary" id="sigSubmitBtn" onclick="submitSigninQR()">🚀 提交给勾选账号排队</button>
           <label class="btn" style="margin:0;display:inline-flex;align-items:center">🖼 上传二维码图片<input type="file" id="sigFile" accept="image/*" onchange="scanSignImage(event)" style="display:none"></label>
           <button class="btn" onclick="previewSignQR()">▦ 解析 / 生成二维码</button>
           <button class="btn" onclick="clearSignForm()">清空</button>
@@ -980,7 +978,7 @@ async function pageSignin(){
             <b>本地扫码缓存</b>
             <div class="row" style="gap:6px"><button class="btn sm" onclick="loadSigninCache()">↻ 刷新</button><button class="btn sm danger" onclick="clearSigninCache()">清空缓存</button></div>
           </div>
-          <div class="small muted" style="margin-top:4px">上传图片 / 摄像头 / 粘贴解析出的 enc、动态 code 与原二维码内容自动保存在本机。切换上方学习通账号后，可直接用同一缓存模拟扫码签到（省去重复上传），enc 有效期由学习通平台校验。</div>
+          <div class="small muted" style="margin-top:4px">上传图片 / 摄像头 / 粘贴解析出的 enc、动态 code 与原二维码内容自动保存在项目本地缓存。可在顶部改选多个有效账号后直接用同一缓存排队签到，enc 有效期由学习通平台校验。</div>
           <div id="sigCache" style="margin-top:10px"><div class="small muted">正在读取本地缓存…</div></div>
         </div>
       </div>
@@ -991,6 +989,7 @@ async function pageSignin(){
       </div>
     </div>`;
   SIGNIN.loadedKey='';
+  SIGNIN.watchInitialized=true;
   loadSigninActivities();
   loadSigninCache();
   loadSigninQueueStatus(false);
@@ -998,27 +997,39 @@ async function pageSignin(){
   window._signWatchTimer=setInterval(()=>{ if(current==='signin') loadSigninQueueStatus(true); },1500);
 }
 
-function onSigninAccountChange(v){
-  SIGNIN.acc=v; SIGNIN.loadedKey=''; SIGNIN.items=[]; SIGNIN.warnings=[];
-  const r=$('sigResult'); if(r) r.innerHTML='';
-  loadSigninActivities();
+async function refreshSigninAccounts(){
+  toast('正在检测各账号学习通登录态…');
+  await api('/api/accounts/verify');
+  await loadAccounts();
+  if(current==='signin'){ await pageSignin(); toast('登录态检测完成，只保留有效账号'); }
 }
 
 async function loadSigninActivities(){
-  const acc=signinAccount();
   const st=$('sigScanStatus');
-  if(!acc){ if(st) st.textContent='请先登录学习通账号'; return; }
-  if(st) st.textContent='正在扫描各课程签到活动…';
-  const d=await api('/api/sign/activities?account='+encodeURIComponent(acc));
-  if(current!=='signin') return;
-  if(!d || d.ok===false){
-    if(st) st.textContent='扫描失败';
-    const box=$('sigActs');
-    if(box) box.innerHTML=`<div class="tag err">扫描失败</div><div class="small muted" style="margin-top:6px">${esc((d&&(d.message||d.error))||'请求失败')}</div>`;
+  const selected=signWatchSelectedAccounts();
+  if(!selected.length){
+    SIGNIN.items=[]; SIGNIN.warnings=[];
+    if(st) st.textContent='请先勾选至少一个有效学习通账号';
+    renderSigninActivities();
     return;
   }
-  SIGNIN.items=d.items||[]; SIGNIN.warnings=d.warnings||[]; SIGNIN.loadedKey=acc;
-  if(st) st.textContent=`发现 ${SIGNIN.items.length} 个进行中签到`+(SIGNIN.warnings.length?` · ${SIGNIN.warnings.length} 门课程扫描异常`:'');
+  const items=[]; const warnings=[];
+  for(let i=0;i<selected.length;i++){
+    const slug=selected[i];
+    const acc=ACCOUNTS.find(a=>a.slug===slug)||{slug:slug,name:slug};
+    if(st) st.textContent=`正在扫描有效学习通账号 ${i+1}/${selected.length}：${acc.name||slug}…`;
+    const d=await api('/api/sign/activities?account='+encodeURIComponent(slug));
+    if(current!=='signin') return;
+    if(!d||d.ok===false){
+      warnings.push((acc.name||slug)+'：'+((d&&(d.message||d.error))||'扫描失败'));
+      continue;
+    }
+    const accName=acc.name||slug;
+    (d.items||[]).forEach(it=>items.push(Object.assign({},it,{account:slug,accountName:accName})));
+    (d.warnings||[]).forEach(w=>warnings.push(accName+' / '+w));
+  }
+  SIGNIN.items=items; SIGNIN.warnings=warnings;
+  if(st) st.textContent=`已扫描 ${selected.length} 个有效账号 · 发现 ${items.length} 个进行中签到`+(warnings.length?` · ${warnings.length} 条提示`:'');
   renderSigninActivities();
 }
 
@@ -1037,7 +1048,7 @@ function renderSigninActivities(){
       const stateText=signed?('✓ '+(a.attendText||'已签到')):(a.attendText||'待签到');
       const when=a.startTime?' · '+new Date(Number(a.startTime)).toLocaleString():'';
       return `<div class="card" style="padding:14px;margin-bottom:10px;border-left:3px solid ${qr?'var(--hi)':'var(--stroke)'}">
-        <div class="row spread wrap" style="gap:8px"><b>${esc(a.name||'签到活动')}</b><span class="tag ${qr?'hi':''}">${esc(a.typeName||('类型 '+a.otherId))}</span></div>
+        <div class="row spread wrap" style="gap:8px"><b>${esc(a.name||'签到活动')}</b><span class="row" style="gap:5px"><span class="tag ok">${esc(a.accountName||a.account||'')}</span><span class="tag ${qr?'hi':''}">${esc(a.typeName||('类型 '+a.otherId))}</span></span></div>
         <div class="small muted" style="margin-top:5px">${esc(a.courseName||'')} · activeId ${esc(a.id)}${esc(when)}</div>
         <div class="row wrap" style="gap:8px;margin-top:10px">
           <span class="tag ${signed?'ok':(pending?'warn':'')}">${esc(stateText)}</span>
@@ -1046,7 +1057,7 @@ function renderSigninActivities(){
     }).join('');
   }
   if(SIGNIN.warnings&&SIGNIN.warnings.length){
-    html+=`<div class="small muted" style="margin-top:8px">扫描提示：${esc(SIGNIN.warnings.slice(0,3).join('；'))}${SIGNIN.warnings.length>3?'…':''}</div>`;
+    html+=`<div class="small muted" style="margin-top:8px">扫描提示：${esc(SIGNIN.warnings.slice(0,4).join('；'))}${SIGNIN.warnings.length>4?'…':''}</div>`;
   }
   box.innerHTML=html;
 }
@@ -1060,7 +1071,6 @@ function pickSigninActivity(id,courseId){
 
 function signinReqFromForm(source){
   return {
-    account:signinAccount(),
     source:source||'paste',
     content:(($('sigQrInput')||{}).value||'').trim(),
     activeId:(($('sigActiveId')||{}).value||'').trim(),
@@ -1128,36 +1138,38 @@ async function previewSignQR(source='paste'){
 
 async function submitSigninQR(override){
   if(SIGNIN.busy) return;
+  const accounts=signWatchSelectedAccounts();
+  if(!accounts.length){ toast('请先在上方勾选至少一个有效学习通账号'); return; }
   const req=(override&&override.cacheId)
-    ? {account:signinAccount(),cacheId:override.cacheId,source:'cache'}
-    : signinReqFromForm('submit');
-  if(!req.cacheId&&!req.content&&!req.enc&&!req.code){
+    ? {cacheId:override.cacheId,accounts:accounts,source:'cache'}
+    : Object.assign(signinReqFromForm('manual'),{accounts:accounts});
+  if(!req.cacheId&&!req.content&&!req.enc&&!req.code&&!req.activeId){
     toast('请先扫描/粘贴二维码内容或填写 enc/code');
     return;
   }
   const btn=$('sigSubmitBtn'); if(btn) btn.disabled=true;
   SIGNIN.busy=true;
-  const box=$('sigResult'); if(box) box.innerHTML='<div class="small muted">正在解析二维码、执行预签并模拟扫码提交…</div>';
-  const d=await post('/api/sign/qr',req);
+  const box=$('sigResult'); if(box) box.innerHTML='<div class="small muted">正在解析二维码、保存项目本地缓存并给所选账号排队…</div>';
+  const d=await post('/api/sign/qr/offer',req);
   SIGNIN.busy=false;
   if(btn) btn.disabled=false;
   loadSigninCache();
+  loadSigninQueueStatus(true);
   if(current!=='signin') return;
   const out=$('sigResult'); if(!out) return;
-  const msg=(d&&(d.message||d.error))||'未知错误';
-  if(d&&d.ok&&d.signed){
-    const warn=(d.warnings&&d.warnings.length)?`<div class="small muted" style="margin-top:6px">提示：${esc(d.warnings.join('；'))}</div>`:'';
+  if(d&&d.ok){
     out.innerHTML=`<div class="card" style="padding:12px;border-left:3px solid var(--ok)">
-      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag ok">✅ 签到成功</span>${d.alreadySigned?'<span class="tag">已签到，无需重复提交</span>':''}</div>
-      <div style="margin-top:6px;font-weight:600">${esc(msg)}</div>
-      <div class="small muted" style="margin-top:5px">活动 ${esc(d.activityId||'')} · ${esc(d.courseName||'')} ${esc(d.activityName||'')} · 姓名 ${esc(d.name||'')}</div>${warn}</div>`;
-    toast('学习通签到成功');
-    loadSigninActivities();
+      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag ok">✅ 已加入签到队列</span><span class="small muted">${esc(d.queued||accounts.length)} 个账号依次模拟扫码</span></div>
+      <div style="margin-top:6px;font-weight:600">${esc(d.message||'二维码已保存到项目本地缓存')}</div>
+      <div class="small muted" style="margin-top:5px;word-break:break-all">缓存 ${esc(d.cacheId||'')} · activeId ${esc(d.activeId||'自动匹配')} · enc ${esc(d.enc||'')}${d.code?' · code '+esc(d.code):''}</div>
+      <div class="small muted" style="margin-top:5px">账号：${esc((d.accounts||accounts).join(' → '))} · 执行结果见「自动签到事件」</div></div>`;
+    toast('已加入队列：'+(d.queued||accounts.length)+' 个账号');
   }else{
+    const msg=(d&&(d.message||d.error))||'未知错误';
     out.innerHTML=`<div class="card" style="padding:12px;border-left:3px solid var(--err)">
-      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag err">签到未成功</span><span class="small muted">${esc((d&&(d.activityId||d.error))||'')}</span></div>
+      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag err">提交未成功</span><span class="small muted">${esc((d&&(d.error||''))||'')}</span></div>
       <div style="margin-top:6px;word-break:break-word">${esc(msg)}</div></div>`;
-    toast('签到未成功：'+String(msg).slice(0,60));
+    toast('提交未成功：'+String(msg).slice(0,60));
   }
 }
 
@@ -1214,8 +1226,13 @@ async function startContinuousScan(){
         if(code){
           const now=Date.now();
           if(code!==SIGNIN.scanLastText||now-SIGNIN.scanLastAt>2500){
-            SIGNIN.scanLastText=code; SIGNIN.scanLastAt=now;
-            offerScannedQR(code,accounts);
+            const currentAccounts=signWatchSelectedAccounts();
+            if(currentAccounts.length){
+              SIGNIN.scanLastText=code; SIGNIN.scanLastAt=now;
+              offerScannedQR(code,currentAccounts);
+            }else{
+              const meta=$('sigContMeta'); if(meta) meta.textContent='识别到二维码，但顶部没有勾选有效账号，请勾选后再扫…';
+            }
           }
         }
       }
@@ -1374,7 +1391,7 @@ function renderSigninCache(){
         ${it.courseId?'课程 '+esc(it.courseId)+' · ':''}${enc?'enc <code>'+esc(enc)+'</code>':'<span class="tag warn">无 enc</span>'}${code?' · code <code>'+esc(code)+'</code>':''}${used?' · 已复用 '+used+' 次':''}
       </div>
       <div class="row wrap" style="gap:6px;margin-top:8px">
-        <button class="btn sm primary" onclick="useCachedSignQR(${js(it.id)})">用此码给当前账号签到</button>
+        <button class="btn sm primary" onclick="useCachedSignQR(${js(it.id)})">用此码给勾选账号排队签到</button>
         <button class="btn sm" onclick="fillCachedSignQR(${js(it.id)})">填入查看</button>
         <button class="btn sm danger" onclick="deleteCachedSignQR(${js(it.id)})">删除</button>
       </div>
@@ -1393,12 +1410,12 @@ function fillCachedSignQR(id){
   if($('sigCourseId')) $('sigCourseId').value=it.courseId||'';
   const q=$('sigQrPreview'); if(q) q.innerHTML='';
   const r=$('sigResult'); if(r) r.innerHTML='';
-  toast('已填入缓存 '+it.id+'，可切换账号后提交');
+  toast('已填入缓存 '+it.id+'，可在顶部勾选账号后提交队列');
 }
 
 async function useCachedSignQR(id){
   const it=signinCacheFind(id); if(!it){ toast('缓存不存在，请刷新'); return; }
-  toast('使用本地缓存为 '+signinAccount()+' 模拟扫码签到…');
+  toast('使用本地缓存给勾选的 '+(signWatchSelectedAccounts().length)+' 个账号排队模拟扫码…');
   await submitSigninQR({cacheId:id});
 }
 

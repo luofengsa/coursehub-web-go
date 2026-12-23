@@ -31,7 +31,7 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"Number(s.progress)||0",
 		"transition:width .25s ease",
 		"['signin','签到','☑'",
-		"二维码签到 / 模拟扫码提交",
+		"二维码签到 / 手动上传提交",
 		"submitSigninQR()",
 		"scanSignImage(event)",
 		"window.jsQR",
@@ -52,6 +52,10 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"/api/sign/queue/status",
 		"/api/sign/qr/offer",
 		"setSignWatchAccounts",
+		"有效学习通账号（可多选）",
+		"refreshSigninAccounts",
+		"sigValidAccounts",
+		"提交给勾选账号排队",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

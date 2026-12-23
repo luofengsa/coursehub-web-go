@@ -151,3 +151,44 @@ func TestSigninOfferAPIAndQueueStatus(t *testing.T) {
 		t.Fatalf("queue status=%v", st)
 	}
 }
+
+func TestSigninOfferCacheIDAndValidLoginFilter(t *testing.T) {
+	srv := newTestServer(t)
+	// 只有 acc1、acc3 学习通登录态有效；acc2 已过期必须被隐藏/拒绝。
+	srv.CxVerifyFn = func(account string) string {
+		if account == "acc2" {
+			return "EXPIRED"
+		}
+		return "VALID"
+	}
+	var mu sync.Mutex
+	gotAccs := []string{}
+	srv.SigninQRFn = func(account string, req platform.CxSignRequest) (platform.CxSignResult, error) {
+		mu.Lock()
+		gotAccs = append(gotAccs, account)
+		mu.Unlock()
+		return platform.CxSignResult{OK: true, Signed: true, ActivityID: req.ActiveID, CourseID: "course1", Message: "success"}, nil
+	}
+	item, _ := srv.signQRCache.Put(core.CachedSignQR{ActiveID: "269000001", Enc: "ENC9", Code: "C9", Raw: "SIGNIN:activeId=269000001&enc=ENC9&code=C9", Source: "camera"})
+	body := `{"cacheId":"` + item.ID + `","accounts":["acc1","acc2","acc3"],"source":"cache"}`
+	w := httptest.NewRecorder()
+	srv.api(w, httptest.NewRequest("POST", "http://127.0.0.1:8090/api/sign/qr/offer", strings.NewReader(body)))
+	var out map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["ok"] != true || out["queued"].(float64) != 2 {
+		t.Fatalf("offer response=%v", out)
+	}
+	accsOut, _ := out["accounts"].([]interface{})
+	invalidOut, _ := out["invalidAccounts"].([]interface{})
+	if len(accsOut) != 2 || accsOut[0] != "acc1" || accsOut[1] != "acc3" || len(invalidOut) != 1 || invalidOut[0] != "acc2" {
+		t.Fatalf("valid/invalid filter=%v", out)
+	}
+	waitQueueIdle(t, srv, 2*time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotAccs) != 2 || gotAccs[0] != "acc1" || gotAccs[1] != "acc3" {
+		t.Fatalf("expired account must not be queued: %v", gotAccs)
+	}
+}
