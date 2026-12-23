@@ -165,7 +165,7 @@ func (s *Zhs) ScanHomework() []core.HomeworkItem {
 				"courseId": courseID, "totalScore": total}
 			out = append(out, core.HomeworkItem{
 				Platform: "zhs", Course: c.Name, Name: name + " " + score + "/" + total,
-				State: label, CourseIndex: ci + 1, Key: "zhs:" + courseID + ":" + id, Extra: extra,
+				State: label, CourseIndex: ci + 1, Key: "zhs:" + courseID + ":" + id, Category: "teacher", Extra: extra,
 			})
 		}
 	}

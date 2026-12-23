@@ -33,7 +33,7 @@ func TestLiveSubmitChapterWorkViaQueue(t *testing.T) {
 	if st := s.VerifyLogin(); st != "VALID" {
 		t.Fatalf("登录态=%s", st)
 	}
-	items := s.ScanHomework()
+	items := s.ScanTaskPointHomework()
 	var target *core.HomeworkItem
 	for _, it := range items {
 		if len(it.Key) > 3 && it.Key[:3] == "cx:" && it.Extra["workId"] != "" && it.Extra["enc"] != "" {

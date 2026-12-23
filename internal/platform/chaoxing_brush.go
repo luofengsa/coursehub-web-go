@@ -696,6 +696,11 @@ func (s *Chaoxing) studyVideo(job cxJob, course courseInfo, speed float64, media
 			break
 		}
 		// 源码 966-968：dt 为浮点，play_time 可累加小数，min(duration, play_time+dt)。
+		if s.speedFn != nil {
+			if v := s.currentSpeed(); v > 0 {
+				speed = v
+			}
+		}
 		now := time.Now()
 		dt := now.Sub(lastIter).Seconds() * speed
 		lastIter = now
@@ -1041,24 +1046,14 @@ func (s *Chaoxing) prepareCxChapters(course courseInfo, pending []cxPoint, worke
 					out[idx] = res
 					continue
 				}
-				// 任务点清单预取也走账号级共享信号量，多课程并行时全账号网络并发仍受 chapterJobs 限制。
-				sem := s.accountJobSemaphore()
+				// 任务点清单预取也走账号级共享动态限流器，多课程并行时全账号网络并发受当前 chapterJobs 限制。
+				limiter := s.accountJobLimiter()
 				var jobs []cxJob
 				var ji cxJobInfo
-				for {
-					if s.cancelled() {
-						break
-					}
-					select {
-					case sem <- struct{}{}:
-						jobs, ji = s.getJobs(course.CourseID, course.ClazzID, course.CPI, p.ID)
-						<-sem
-						goto prefetched
-					default:
-						time.Sleep(30 * time.Millisecond)
-					}
+				if limiter.acquire(s.cancelled) {
+					jobs, ji = s.getJobs(course.CourseID, course.ClazzID, course.CPI, p.ID)
+					limiter.release()
 				}
-			prefetched:
 				if s.cancelled() {
 					out[idx] = res
 					continue
@@ -1166,20 +1161,16 @@ func runCxFlatJobPool(jobs []cxFlatJob, workers, maxTries int, process func(cxFl
 // processCxFlatJob 获取本账号共享任务点信号量后执行单个任务点。
 // 同一账号多门课程任务共享 chapterJobs 总量，避免并发叠加导致平台风控。
 func (s *Chaoxing) processCxFlatJob(fj cxFlatJob, course courseInfo, speed float64) StudyResult {
-	sem := s.accountJobSemaphore()
-	for {
-		if s.cancelled() {
-			return resForbidden
-		}
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-			s.jobLimiter.limit(0, 200)
-			return s.processJob(fj.Job, course, fj.Info, fj.Chapter.ID, speed)
-		default:
-			time.Sleep(60 * time.Millisecond)
-		}
+	limiter := s.accountJobLimiter()
+	if !limiter.acquire(s.cancelled) {
+		return resForbidden
 	}
+	defer limiter.release()
+	s.jobLimiter.limit(0, 200)
+	if s.speedFn != nil {
+		speed = s.currentSpeed()
+	}
+	return s.processJob(fj.Job, course, fj.Info, fj.Chapter.ID, speed)
 }
 
 // Brush 刷课：遍历课程 → 未完成章节 → 任务点，对齐 chaoxing worker_thread 重试队列。
@@ -1188,7 +1179,7 @@ func (s *Chaoxing) Brush(rows []core.CourseRow, cb func(name string, pct float64
 	donePoints, totalPoints := 0, 0
 	failures := []error{}
 	const maxTries = 3
-	speed := 1.0 // 学习通不建议倍速（记忆：学习通不建议倍速但是可以多线程）
+	speed := s.currentSpeed()
 	for _, row := range rows {
 		info := s.findInfo(row.Key, row.Extra)
 		if info == nil {

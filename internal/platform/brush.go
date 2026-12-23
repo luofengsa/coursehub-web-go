@@ -92,12 +92,10 @@ func (s *Zhs) playVideo(v VideoInfo, recruitID, courseID, uuid string,
 	consecutiveFail := 0
 	// 协议原版节奏（zhidao/video.py）：每次 time.sleep(1) 真实秒，进度 += speed 虚拟秒。
 	// 默认倍速 4：每真实秒推进 4 秒进度，杜绝秒刷，也避免固定高速请求触发风控。
-	speed := s.speed
-	if speed <= 0 {
-		speed = 1
-	}
 	for played < end {
 		time.Sleep(1 * time.Second)
+		// 每个 tick 重新读取设置：运行中在设置页改倍速，下一个 1 秒即生效。
+		speed := s.currentSpeed()
 		step := int(speed + 0.5)
 		if step < 1 {
 			step = 1

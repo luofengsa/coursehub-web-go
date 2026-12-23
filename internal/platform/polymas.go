@@ -232,16 +232,13 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 		// 每个窗口推进 30 虚拟秒，真实等待 = 30/倍速 秒；倍速越高越快。
 		// polymas 不受视频令牌互斥限制，可用高于知到视频的倍速（协议实测 4-10x 无风控）。
 		step := 30
-		aiSpeed := s.aiSpeed
-		if aiSpeed <= 0 {
-			aiSpeed = 10
-		}
-		gap := time.Duration(float64(step) / aiSpeed * float64(time.Second))
-		if gap < 50*time.Millisecond {
-			gap = 50 * time.Millisecond // 防止过高倍速导致请求过密
-		}
 		resourceFailed := false
 		for t := start; t < total; t += step {
+			aiSpeed := s.currentAISpeed()
+			gap := time.Duration(float64(step) / aiSpeed * float64(time.Second))
+			if gap < 50*time.Millisecond {
+				gap = 50 * time.Millisecond // 防止过高倍速导致请求过密
+			}
 			wEnd := total
 			if t+step < total {
 				wEnd = t + step

@@ -241,7 +241,7 @@ func (s *Chaoxing) prepareCxWorkByJob(job cxJob, course courseInfo, ji cxJobInfo
 				if s.ai.Bank() != nil {
 					s.ai.Bank().Delete(aiBankKey(q.Title, q.Opts))
 				}
-				fresh := s.ai.answerVerified([]AiQuestion{{Type: q.Code, Title: q.Title, Options: q.Opts}})
+				fresh := s.ai.AnswerFresh([]AiQuestion{{Type: q.Code, Title: q.Title, Options: q.Opts}})
 				if len(fresh) > 0 && strings.TrimSpace(fresh[0]) != "" {
 					raw[i] = fresh[0]
 					src[i] = "AI"

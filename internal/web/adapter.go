@@ -29,6 +29,7 @@ func (s *Server) Wire() {
 	// 答题增强：AI + 手动题库（全局共享）
 	ai := platform.NewAiAnswerClient(s.config, func(level, msg string) { s.log(level, "[AI] "+msg) })
 	ai.SetBank(s.aiBank) // AI 答过的题写入 AI 题库，下次直接命中
+	s.aiClient = ai
 	manual := s.manual
 	// 防风控控制器按账号隔离：只累计/限制当前账号，不因其他账号的进度触发休息。
 	var stealthMu sync.Mutex
@@ -66,8 +67,10 @@ func (s *Server) Wire() {
 		z.SetMistakes(s.mistakeStore)
 		z.SetSpeed(s.config.GetFloat("plats", "zhs_speed", 4))
 		z.SetAISpeed(s.config.GetFloat("plats", "zhs_ai_speed", 10)) // AI 智课单独倍速（应用设置，不写死）
-		z.SetAI(ai)                                                  // 作业答题：题库/手动未命中时用 AI 兜底
-		z.SetManual(manual)                                          // 手动题库优先级高于 AI
+		z.SetSpeedProvider(func() float64 { return s.config.GetFloat("plats", "zhs_speed", 4) })
+		z.SetAISpeedProvider(func() float64 { return s.config.GetFloat("plats", "zhs_ai_speed", 10) })
+		z.SetAI(ai)         // 作业答题：题库/手动未命中时用 AI 兜底
+		z.SetManual(manual) // 手动题库优先级高于 AI
 		return z
 	}
 	// 刷课专用：绑定逐视频进度到任务，前端实时显示（对齐学习通 vsink）。
@@ -92,6 +95,8 @@ func (s *Server) Wire() {
 	cxOf := func(slug string, task *core.Task, previewFn func(map[string]interface{})) *platform.Chaoxing {
 		cx := platform.NewChaoxing(stateOf(slug))
 		cx.SetJobs(s.config.GetInt("plats", "chaoxing_jobs", 8))
+		cx.SetJobsProvider(func() int { return s.config.GetInt("plats", "chaoxing_jobs", 8) })
+		cx.SetSpeedProvider(func() float64 { return s.config.GetFloat("plats", "chaoxing_speed", 1) })
 		cx.Http().SetGuard(guard)
 		cx.SetEvent(eventOf(slug, "chaoxing"))
 		cx.SetStealth(stealthFor(slug))
@@ -150,6 +155,13 @@ func (s *Server) Wire() {
 			return cxPlain(slug).ScanHomework()
 		}
 		return nil
+	}
+	s.TaskPointHomeworkFn = func(account string) []core.HomeworkItem {
+		slug := account
+		if slug == "" {
+			slug = s.profiles.Current()
+		}
+		return cxPlain(slug).ScanTaskPointHomework()
 	}
 
 	s.BrushFn = func(plat, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error {

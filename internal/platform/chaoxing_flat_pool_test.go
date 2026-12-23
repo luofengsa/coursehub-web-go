@@ -94,14 +94,36 @@ func TestCxFlatJobPoolRunsAcrossChaptersAndStreamsProgress(t *testing.T) {
 func TestCxAccountJobSemaphoreSharedAcrossSameAccountInstances(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	a, b := NewChaoxing(dir), NewChaoxing(dir)
-	a.SetJobs(3)
-	b.SetJobs(3)
-	if a.accountJobSemaphore() != b.accountJobSemaphore() {
-		t.Fatal("same account instances must share job semaphore")
+	limit := int32(1)
+	provider := func() int { return int(atomic.LoadInt32(&limit)) }
+	a.SetJobsProvider(provider)
+	b.SetJobsProvider(provider)
+	la, lb := a.accountJobLimiter(), b.accountJobLimiter()
+	if la != lb {
+		t.Fatal("same account instances must share job limiter")
 	}
-	if cap(a.accountJobSemaphore()) != 3 {
-		t.Fatalf("semaphore cap=%d want 3", cap(a.accountJobSemaphore()))
+	if !a.accountJobLimiter().acquire(nil) {
+		t.Fatal("first acquire failed")
 	}
+	gotSecond := make(chan bool, 1)
+	go func() { gotSecond <- b.accountJobLimiter().acquire(nil) }()
+	select {
+	case <-gotSecond:
+		t.Fatal("second acquire should wait while limit=1")
+	case <-time.After(90 * time.Millisecond):
+	}
+	// 运行中修改线数：无需重建实例，等待者立即唤醒获取新额度。
+	atomic.StoreInt32(&limit, 2)
+	select {
+	case ok := <-gotSecond:
+		if !ok {
+			t.Fatal("second acquire failed")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second acquire did not run after increasing jobs limit")
+	}
+	la.release()
+	la.release()
 }
 
 func TestChapterHasNoTasksZeroPoints(t *testing.T) {

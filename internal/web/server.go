@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.6.2"
+const appVersion = "1.7.0"
 
 // Server Web 服务。
 type Server struct {
@@ -63,20 +63,22 @@ type Server struct {
 	signQRCache    *core.SignQRCache  // 本地扫码结果缓存（二维码 enc/code，可供其他账号复用）
 	signinQueue    *SigninQueue       // 持续扫码 / 多账号复用串行队列（只用项目本地缓存）
 	loginScanner   *module.LoginScanner
-	zhsProxy       *ZhsProxy          // 智慧树播放页/验证码反向代理（iframe 内嵌）
-	captchaBrowser *CaptchaBrowserMgr // 验证码浏览器中枢（只显示验证码弹窗，用户点选后回放）
+	aiClient       *platform.AiAnswerClient // 全局 AI 客户端（设置页保存后热刷新）
+	zhsProxy       *ZhsProxy                // 智慧树播放页/验证码反向代理（iframe 内嵌）
+	captchaBrowser *CaptchaBrowserMgr       // 验证码浏览器中枢（只显示验证码弹窗，用户点选后回放）
 
 	// 平台函数（由 main 注入，避免包循环依赖）
-	CoursesFn    func(platform, account string, deep bool) ([]core.CourseRow, error)
-	HomeworkFn   func(platform, account string) []core.HomeworkItem
-	BrushFn      func(platform, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error
-	DoHomeworkFn func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error
-	RedoFn       func(account string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error // 重做作业（先重置再答）
-	VerifyFn     func() []map[string]interface{}
-	LoginStartFn func(platform, slug string) (id, qr string, err error)
-	LoginPollFn  func(platform, id string) map[string]interface{}
-	LoginPwdFn   func(platform, slug, user, pass string) (bool, string)
-	SaveTokenFn  func(slug, token string) error
+	CoursesFn           func(platform, account string, deep bool) ([]core.CourseRow, error)
+	HomeworkFn          func(platform, account string) []core.HomeworkItem
+	TaskPointHomeworkFn func(account string) []core.HomeworkItem // 学习通刷课章节任务点作业（课程界面）
+	BrushFn             func(platform, account string, rows []core.CourseRow, cb func(string, float64, string), task *core.Task) error
+	DoHomeworkFn        func(account string, keys []string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error
+	RedoFn              func(account string, items []core.HomeworkItem, cb func(string, float64, string), preview func(map[string]interface{}), stop func() bool) error // 重做作业（先重置再答）
+	VerifyFn            func() []map[string]interface{}
+	LoginStartFn        func(platform, slug string) (id, qr string, err error)
+	LoginPollFn         func(platform, id string) map[string]interface{}
+	LoginPwdFn          func(platform, slug, user, pass string) (bool, string)
+	SaveTokenFn         func(slug, token string) error
 	// 学习通签到：活动扫描与二维码签到（Wire 注入平台实现）。
 	SigninActivitiesFn func(account, courseID string) ([]platform.CxSigninActivity, []string, error)
 	SigninQRFn         func(account string, req platform.CxSignRequest) (platform.CxSignResult, error)
@@ -344,9 +346,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 					if plat != "" && plat != "all" && core.JStr(m, "platform") != plat {
 						continue
 					}
+					// 学习通刷课任务点作业归课程界面；兼容旧版缓存里的 cx: 条目，作业页一律不显示。
+					if inferredHomeworkCategory(core.JStr(m, "platform"), core.JStr(m, "key"), core.JStr(m, "category")) == "taskpoint" {
+						continue
+					}
 					if undone && containsAny(core.JStr(m, "state"), "已完成", "已提交") {
 						continue
 					}
+					m["category"] = inferredHomeworkCategory(core.JStr(m, "platform"), core.JStr(m, "key"), core.JStr(m, "category"))
 					outMaps = append(outMaps, m)
 				}
 				out = core.M("count", len(outMaps), "items", outMaps, "cached", true)
@@ -366,6 +373,54 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				s.cacheStore.Write(slug, "homework_cache.json", outMaps)
 			}
 			out = core.M("count", len(outMaps), "items", outMaps, "cached", false)
+		case "/api/course/taskpoints":
+			acc := q.Get("account")
+			cached := q.Get("cached") == "1"
+			items := []map[string]interface{}{}
+			if acc == "" {
+				for _, p := range s.profiles.List() {
+					slug, name := p[0], p[1]
+					var rows []map[string]interface{}
+					if cached {
+						rows = s.cacheStore.Read(slug, "taskpoints_cache.json")
+						if !s.cacheStore.Has(slug, "taskpoints_cache.json") {
+							rows = s.scanTaskPointsForAccount(slug)
+							s.cacheStore.Write(slug, "taskpoints_cache.json", rows)
+						}
+					} else {
+						rows = s.scanTaskPointsForAccount(slug)
+						if s.cacheStore != nil {
+							s.cacheStore.Write(slug, "taskpoints_cache.json", rows)
+						}
+					}
+					for _, m := range rows {
+						cp := make(map[string]interface{}, len(m)+2)
+						for k, v := range m {
+							cp[k] = v
+						}
+						cp["account"], cp["accountName"] = slug, name
+						items = append(items, cp)
+					}
+				}
+			} else {
+				slug := s.resolveAccount(acc)
+				if cached {
+					items = s.cacheStore.Read(slug, "taskpoints_cache.json")
+					if !s.cacheStore.Has(slug, "taskpoints_cache.json") {
+						items = s.scanTaskPointsForAccount(slug)
+						s.cacheStore.Write(slug, "taskpoints_cache.json", items)
+					}
+				} else {
+					items = s.scanTaskPointsForAccount(slug)
+					if s.cacheStore != nil {
+						s.cacheStore.Write(slug, "taskpoints_cache.json", items)
+					}
+				}
+			}
+			if items == nil {
+				items = []map[string]interface{}{}
+			}
+			out = core.M("ok", true, "count", len(items), "items", items, "cached", cached)
 		case "/api/sign/activities":
 			acc := s.resolveAccount(q.Get("account"))
 			if s.SigninActivitiesFn == nil {
@@ -494,6 +549,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				items = []interface{}{d}
 			}
 			n, err := s.config.SaveFields(items)
+			if err == nil {
+				s.applyRuntimeConfig()
+			}
 			out = core.M("ok", err == nil, "count", n)
 			if err != nil {
 				status = http.StatusBadRequest
@@ -844,6 +902,24 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
+// applyRuntimeConfig 设置保存后的运行时热更新：不改写正在执行的任务，也不需要重启。
+func (s *Server) applyRuntimeConfig() {
+	jobs := s.config.GetInt("plats", "chaoxing_jobs", 8)
+	if jobs < 1 {
+		jobs = 1
+	}
+	if jobs > 8 {
+		jobs = 8
+	}
+	s.queue.SetPlatformConcurrency("chaoxing", jobs)
+	if s.aiClient != nil {
+		// 单次 AI 请求可能较长：异步等待该请求释放读锁后切换，避免拖住设置保存响应；
+		// 切换完成后所有运行中任务的下一次 AI 调用立即使用新配置。
+		go s.aiClient.RefreshFromConfig()
+	}
+	s.log("info", "设置已热更新：运行中任务立即采用新线程/倍速/限速/AI配置")
+}
+
 // logsAfter 只返回 id 大于 after 的日志，并以 next 返回本批最大 id（游标）。
 func (s *Server) logsAfter(after string) map[string]interface{} {
 	var cursor uint64
@@ -1003,7 +1079,7 @@ func validateHomeworkSelection(d map[string]interface{}) error {
 		key, _ := item.(string)
 		// 显式指定平台时，key 前缀必须与之一致。
 		if platform == "chaoxing" && !strings.HasPrefix(key, "cxhw:") {
-			return fmt.Errorf("平台与作业 key 不匹配：%q", key)
+			return fmt.Errorf("学习通老师布置作业 key 必须以 cxhw: 开头（章节任务点作业请在课程界面作答）：%q", key)
 		}
 		if platform == "zhs" && !strings.HasPrefix(key, "zhs:") {
 			return fmt.Errorf("平台与作业 key 不匹配：%q", key)
@@ -1014,8 +1090,8 @@ func validateHomeworkSelection(d map[string]interface{}) error {
 			if len(parts) != 3 || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
 				return fmt.Errorf("智慧树/知到作业 key 格式错误：%q", key)
 			}
-		case strings.HasPrefix(key, "cxhw:"), strings.HasPrefix(key, "cx:"):
-			// cxhw:=课程作业，cx:=章节检测；两者都由 ScanHomework 带齐答题参数。
+		case strings.HasPrefix(key, "cxhw:"):
+			// cxhw:=老师布置的课程作业；章节任务点作业 cx: 走 doTaskPointHomework。
 			if strings.TrimSpace(key) == "" {
 				return fmt.Errorf("学习通作业 key 格式错误：%q", key)
 			}
@@ -1026,9 +1102,36 @@ func validateHomeworkSelection(d map[string]interface{}) error {
 	return nil
 }
 
+// validateTaskPointHomeworkSelection 校验学习通刷课章节任务点作业（课程界面的 cx: 项）。
+func validateTaskPointHomeworkSelection(d map[string]interface{}) error {
+	keys := core.JArr(d["keys"])
+	if len(keys) == 0 {
+		return fmt.Errorf("请先选择任务点作业")
+	}
+	if platform := core.JStr(d, "platform"); platform != "" && platform != "chaoxing" {
+		return fmt.Errorf("任务点作业仅支持学习通：%q", platform)
+	}
+	for _, raw := range keys {
+		key, _ := raw.(string)
+		parts := strings.Split(key, ":")
+		if !strings.HasPrefix(key, "cx:") || len(parts) < 3 || strings.TrimSpace(parts[1]) == "" {
+			return fmt.Errorf("任务点作业 key 格式错误：%q", key)
+		}
+	}
+	return nil
+}
+
 func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, cb func(string, float64, string)) error {
 	cancelled := func() bool { return t != nil && t.Cancelled() }
 	plat, acc := core.JStr(d, "platform"), core.JStr(d, "account")
+	if (action == "brush" || action == "doTaskPointHomework") && s.cacheStore != nil && s.TaskPointHomeworkFn != nil {
+		// 刷课/任务点答题结束后刷新课程界面的任务点作业缓存，计数立即同步（不重复计入章节进度）。
+		defer func() {
+			slug := s.resolveAccount(acc)
+			maps := s.scanTaskPointsForAccount(slug)
+			s.cacheStore.Write(slug, "taskpoints_cache.json", maps)
+		}()
+	}
 	switch action {
 	case "brush":
 		if s.BrushFn == nil {
@@ -1064,9 +1167,10 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		// 课程级并发：读取平台配置的线程数（chaoxing_jobs/zhs_jobs/icve_jobs）。
 		jobs := s.brushJobs(plat)
 		s.log("info", fmt.Sprintf("刷课 %s：%d 门课，%d 线程并发", plat, len(picked), jobs))
-		sem := make(chan struct{}, jobs)
 		var wg sync.WaitGroup
 		var mu sync.Mutex
+		var schedMu sync.Mutex
+		activeCourses := 0
 		failed := []string{}
 		progress := make([]float64, len(picked)) // 每门课独立进度，避免并发回调串位
 		for i, r := range picked {
@@ -1074,13 +1178,16 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 				break
 			}
 			wg.Add(1)
-			sem <- struct{}{}
 			go func(idx int, row core.CourseRow) {
 				defer wg.Done()
-				defer func() { <-sem }()
 				if cancelled() {
 					return
 				}
+				// 课程并发槽动态读取设置：运行中修改线程数后，新课程最多等待 80ms 即按新上限启停。
+				if !s.acquireBrushSlot(&schedMu, &activeCourses, plat, cancelled) {
+					return
+				}
+				defer s.releaseBrushSlot(&schedMu, &activeCourses)
 				err := s.BrushFn(plat, acc, []core.CourseRow{row}, func(n string, pct float64, det string) {
 					mu.Lock()
 					progress[idx] = pct
@@ -1114,7 +1221,7 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 			return fmt.Errorf("%d 门课刷课失败：%s", len(failed), strings.Join(failed, "、"))
 		}
 		return nil
-	case "doHomework", "redoHomework":
+	case "doHomework", "redoHomework", "doTaskPointHomework":
 		keys := []string{}
 		for _, k := range core.JArr(d["keys"]) {
 			keys = append(keys, str(k))
@@ -1180,6 +1287,11 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 	action := core.JStr(payload, "action")
 	if action == "doHomework" {
 		if err := validateHomeworkSelection(payload); err != nil {
+			return "", err
+		}
+	}
+	if action == "doTaskPointHomework" {
+		if err := validateTaskPointHomeworkSelection(payload); err != nil {
 			return "", err
 		}
 	}
@@ -1389,7 +1501,27 @@ func (s *Server) scanCoursesAllAccounts(plats []string, deep bool) []map[string]
 	return out
 }
 
-// scanHomeworkForAccount 单账号作业扫描（保留原有行为）。
+// inferredHomeworkCategory 统一作业分类：学习通章节任务点 cx: 归课程界面的“刷课任务点作业”，
+// cxhw:/智慧树归老师布置作业，智慧职教混在课件树中的测验/考试/讨论归“其他内容”。
+func inferredHomeworkCategory(platform, key, category string) string {
+	if category != "" {
+		return category
+	}
+	if platform == "chaoxing" {
+		if strings.HasPrefix(key, "cx:") {
+			return "taskpoint"
+		}
+		if strings.HasPrefix(key, "cxhw:") {
+			return "teacher"
+		}
+	}
+	if platform == "icve" {
+		return "other"
+	}
+	return "teacher"
+}
+
+// scanHomeworkForAccount 单账号老师布置作业/其他内容扫描；学习通章节任务点作业由 scanTaskPointsForAccount 单独提供。
 func (s *Server) scanHomeworkForAccount(plats []string, acc string, undone bool) []map[string]interface{} {
 	items := []core.HomeworkItem{}
 	if s.HomeworkFn != nil {
@@ -1399,12 +1531,42 @@ func (s *Server) scanHomeworkForAccount(plats []string, acc string, undone bool)
 	}
 	out := []map[string]interface{}{}
 	for _, h := range items {
+		cat := inferredHomeworkCategory(h.Platform, h.Key, h.Category)
+		if cat == "taskpoint" {
+			continue // 刷课任务点作业只在课程界面展示与作答
+		}
 		if undone && containsAny(h.State, "已完成", "已提交") {
 			continue
 		}
 		out = append(out, core.M("platform", h.Platform, "course", h.Course, "name", h.Name,
 			"state", h.State, "key", h.Key, "courseIndex", h.CourseIndex,
-			"platform_name", platName(h.Platform), "extra", h.Extra))
+			"category", cat, "platform_name", platName(h.Platform), "extra", h.Extra))
+	}
+	return out
+}
+
+// scanTaskPointsForAccount 扫描学习通账号的刷课章节任务点作业（cx:），供课程界面独立展示/自动答题。
+func (s *Server) scanTaskPointsForAccount(acc string) []map[string]interface{} {
+	out := []map[string]interface{}{}
+	if s.TaskPointHomeworkFn == nil {
+		return out
+	}
+	slug := s.resolveAccount(acc)
+	items := s.TaskPointHomeworkFn(slug)
+	for _, h := range items {
+		if inferredHomeworkCategory(h.Platform, h.Key, h.Category) != "taskpoint" {
+			continue
+		}
+		courseKey := h.Extra["courseId"]
+		if courseKey == "" {
+			parts := strings.Split(h.Key, ":")
+			if len(parts) > 1 {
+				courseKey = parts[1]
+			}
+		}
+		out = append(out, core.M("platform", "chaoxing", "platform_name", platName("chaoxing"),
+			"course", h.Course, "courseKey", courseKey, "name", h.Name, "state", h.State,
+			"key", h.Key, "category", "taskpoint", "courseIndex", h.CourseIndex, "extra", h.Extra))
 	}
 	return out
 }
@@ -1532,6 +1694,31 @@ func (s *Server) brushJobs(plat string) int {
 		n = 32
 	}
 	return n
+}
+
+func (s *Server) acquireBrushSlot(mu *sync.Mutex, active *int, plat string, cancelled func() bool) bool {
+	for {
+		if cancelled != nil && cancelled() {
+			return false
+		}
+		limit := s.brushJobs(plat)
+		mu.Lock()
+		if *active < limit {
+			*active++
+			mu.Unlock()
+			return true
+		}
+		mu.Unlock()
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+func (s *Server) releaseBrushSlot(mu *sync.Mutex, active *int) {
+	mu.Lock()
+	if *active > 0 {
+		*active--
+	}
+	mu.Unlock()
 }
 
 func maxInt(a, b int) int {
