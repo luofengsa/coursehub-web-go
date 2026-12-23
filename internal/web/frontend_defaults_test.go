@@ -23,6 +23,17 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"/api/courses?platform=${plat}&deep=1",
 		"单账号并发 ${d.concurrency} · 账号间不限",
 		"cancelSelectedTasks()",
+		"const TASK_TABS=[",
+		"setTaskTab(tab)",
+		"taskCount-${x.key}",
+		"task-grid",
+		"taskCardHTML(t)",
+		"taskCardSignature(t)",
+		"taskCancelSel",
+		"updateTaskSelectionUI()",
+		"taskStatusInfo(t.status)",
+		"TASK_LOADING",
+		"任务提交或状态变化后会自动显示在这里",
 		"每门课提交为独立任务",
 		"keys:[r.key]",
 		"captchaAutoResumed",
@@ -59,6 +70,38 @@ func TestFrontendCourseDefaults(t *testing.T) {
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
+		}
+	}
+}
+
+func TestTaskQueueCardsAndTabsStyles(t *testing.T) {
+	front, err := Frontend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := fs.ReadFile(front, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(raw)
+	for _, want := range []string{
+		".task-head{",
+		".task-tabs{",
+		".task-tab.active{",
+		".task-tab-count{",
+		".task-grid{",
+		"repeat(auto-fill,minmax(340px,1fr))",
+		".task-card.s-running::before",
+		".task-card.s-queued::before",
+		".task-card.s-done::before",
+		".task-card.s-failed::before",
+		".task-card.s-cancelled::before",
+		".task-bar>i{",
+		".task-empty{",
+		"@media(max-width:640px)",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("任务队列卡片样式缺失 %q", want)
 		}
 	}
 }
