@@ -32,10 +32,89 @@ type Task struct {
 	// 实时进度：多路视频 + 答题预览（JSON 对象）
 	Videos      []VideoProgress        `json:"videos"`
 	WorkPreview map[string]interface{} `json:"workPreview"`
+	Logs        []TaskLogEntry         `json:"logs,omitempty"` // 任务详细日志：运行中与结束后都保留，随任务持久化
 	done        chan struct{}          // Cancel 关闭；任务函数据此尽快退出
 	fn          TaskFunc
 	q           *TaskQueue // 所属队列，供取消时登记回收
 	mu          sync.RWMutex
+}
+
+// TaskLogEntry 任务详细日志条目。Progress 为该条日志产生时的任务进度。
+type TaskLogEntry struct {
+	Time     int64  `json:"time"`
+	Level    string `json:"level"` // info/ok/warn/err
+	Message  string `json:"message"`
+	Progress int    `json:"progress"`
+}
+
+const maxTaskLogs = 5000
+
+var (
+	taskLogErrKeywords  = [...]string{"失败", "异常", "拒绝", "错误", "error", "failed"}
+	taskLogWarnKeywords = [...]string{"未完成", "验证码", "取消", "中断", "跳过", "无答案", "等待恢复"}
+	taskLogOKKeywords   = [...]string{"✓", "成功", "完成", "已填", "已抓取", "已准备", "已批改"}
+)
+
+func taskLogLevel(msg string) string {
+	low := strings.ToLower(msg)
+	for _, kw := range taskLogErrKeywords {
+		if strings.Contains(low, kw) {
+			return "err"
+		}
+	}
+	for _, kw := range taskLogWarnKeywords {
+		if strings.Contains(low, kw) {
+			return "warn"
+		}
+	}
+	for _, kw := range taskLogOKKeywords {
+		if strings.Contains(low, kw) {
+			return "ok"
+		}
+	}
+	return "info"
+}
+
+// addLogLocked 调用方须持有 t.mu 写锁。相同消息/进度在短时间内去重，避免进度回调刷屏。
+func (t *Task) addLogLocked(level, msg string, progress int) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	if progress < 0 {
+		progress = t.Progress
+	}
+	now := time.Now().UnixMilli()
+	if n := len(t.Logs); n > 0 {
+		last := t.Logs[n-1]
+		if last.Level == level && last.Message == msg && last.Progress == progress && now-last.Time < 2000 {
+			return
+		}
+	}
+	// 达到上限后批量丢弃最旧的 20%，避免每追加一条都整体搬迁 5000 条日志。
+	if n := len(t.Logs); n >= maxTaskLogs {
+		drop := maxTaskLogs / 5
+		copy(t.Logs, t.Logs[drop:])
+		t.Logs = t.Logs[:n-drop]
+	}
+	t.Logs = append(t.Logs, TaskLogEntry{Time: now, Level: level, Message: msg, Progress: progress})
+}
+
+// AddLog 追加一条任务详细日志并唤醒持久化。运行中的日志也会落盘，完成后不清空。
+func (t *Task) AddLog(level, msg string, progress int) {
+	t.mu.Lock()
+	t.addLogLocked(level, msg, progress)
+	t.mu.Unlock()
+	t.notify()
+}
+
+// LogsSnapshot 返回任务详细日志副本。
+func (t *Task) LogsSnapshot() []TaskLogEntry {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]TaskLogEntry, len(t.Logs))
+	copy(out, t.Logs)
+	return out
 }
 
 // VideoProgress 单路视频进度。
@@ -109,11 +188,21 @@ func (t *Task) SetPayload(p map[string]interface{}) {
 	t.notify()
 }
 
-// ToMap 返回快照：Videos/WorkPreview 必须深拷贝，否则调用方 json.Marshal 遍历时
-// 会与另一个 goroutine 的 SetVideo/SetPreview 写入并发，触发 fatal map/slice 竞态。
-func (t *Task) ToMap() map[string]interface{} {
+// ToMap 返回列表/接口用快照（不含完整日志，带 logCount）。
+func (t *Task) ToMap() map[string]interface{} { return t.toMap(false) }
+
+// ToMapWithLogs 返回持久化用快照，包含完整详细日志副本。
+func (t *Task) ToMapWithLogs() map[string]interface{} { return t.toMap(true) }
+
+// toMap 返回快照：Videos/WorkPreview/Logs 必须深拷贝，否则调用方 json.Marshal 遍历时
+// 会与另一个 goroutine 的 SetVideo/SetPreview/AddLog 写入并发，触发 fatal map/slice 竞态。
+func (t *Task) toMap(includeLogs bool) map[string]interface{} {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	return t.toMapLocked(includeLogs)
+}
+
+func (t *Task) toMapLocked(includeLogs bool) map[string]interface{} {
 	videos := make([]VideoProgress, len(t.Videos))
 	copy(videos, t.Videos)
 	var preview map[string]interface{}
@@ -125,10 +214,27 @@ func (t *Task) ToMap() map[string]interface{} {
 	} else {
 		preview = map[string]interface{}{}
 	}
-	return M("id", t.ID, "name", t.Name, "account", t.Account, "lane", t.Lane, "type", t.Action,
+	m := M("id", t.ID, "name", t.Name, "account", t.Account, "lane", t.Lane, "type", t.Action,
 		"status", t.Status, "progress", t.Progress, "message", t.Message, "created", t.Created,
 		"videos", videos, "workPreview", preview,
-		"payload", t.Payload, "resumable", t.Resumable)
+		"payload", t.Payload, "resumable", t.Resumable, "logCount", len(t.Logs))
+	if includeLogs {
+		logs := make([]TaskLogEntry, len(t.Logs))
+		copy(logs, t.Logs)
+		m["logs"] = logs
+	}
+	return m
+}
+
+// snapshotWithLogs 在同一把读锁下返回任务摘要与日志副本，供详情接口原子读取。
+func (t *Task) snapshotWithLogs() (map[string]interface{}, []TaskLogEntry) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	logs := make([]TaskLogEntry, len(t.Logs))
+	copy(logs, t.Logs)
+	m := t.toMapLocked(false)
+	m["logs"] = logs
+	return m, logs
 }
 
 func (t *Task) set(status string, progress int, msg string) {
@@ -148,6 +254,15 @@ func (t *Task) set(status string, progress int, msg string) {
 	if msg != "" {
 		t.Message = msg
 	}
+	lvl := taskLogLevel(msg)
+	if status == "failed" {
+		lvl = "err"
+	} else if status == "cancelled" {
+		lvl = "warn"
+	} else if status == "done" {
+		lvl = "ok"
+	}
+	t.addLogLocked(lvl, msg, t.Progress)
 	t.mu.Unlock()
 	t.notify()
 }
@@ -162,6 +277,7 @@ func (t *Task) start() {
 	t.Status = "running"
 	t.Progress = 0
 	t.Message = ""
+	t.addLogLocked("info", "开始执行任务", 0)
 	t.mu.Unlock()
 	t.notify()
 }
@@ -202,6 +318,7 @@ func (t *Task) cancel() bool {
 	}
 	t.Status = "cancelled"
 	t.Message = "已取消"
+	t.addLogLocked("warn", "用户取消任务", t.Progress)
 	t.mu.Unlock()
 	close(t.done)
 	t.notify()
@@ -378,13 +495,18 @@ func (q *TaskQueue) load() {
 				t.Status = "queued"
 				t.Message = "服务重启，等待恢复执行"
 				t.Resumable = true
+				t.Logs = append(t.Logs, TaskLogEntry{Time: time.Now().UnixMilli(), Level: "warn", Message: t.Message, Progress: t.Progress})
 			} else {
 				t.Status = "failed"
 				t.Message = "服务重启，任务被中断（无恢复参数）"
+				t.Logs = append(t.Logs, TaskLogEntry{Time: time.Now().UnixMilli(), Level: "err", Message: t.Message, Progress: t.Progress})
 				close(t.done)
 			}
 		} else {
 			close(t.done)
+		}
+		if len(t.Logs) == 0 {
+			t.Logs = append(t.Logs, TaskLogEntry{Time: t.Created, Level: "info", Message: "历史任务记录：此任务创建于详细日志功能上线前，仅保留任务摘要", Progress: t.Progress})
 		}
 		q.tasks.Store(t.ID, &t)
 		restoredIDs[t.ID] = true
@@ -500,7 +622,7 @@ func (q *TaskQueue) snapshotForPersist() []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(ids))
 	for _, id := range ids {
 		if v, ok := q.tasks.Load(id); ok {
-			out = append(out, v.(*Task).ToMap())
+			out = append(out, v.(*Task).ToMapWithLogs())
 		}
 	}
 	// 正在排队/执行的任务也写入，重启后 load 会把它们标成失败终态。
@@ -509,7 +631,7 @@ func (q *TaskQueue) snapshotForPersist() []map[string]interface{} {
 		if seen[id] {
 			return true
 		}
-		out = append(out, v.(*Task).ToMap())
+		out = append(out, v.(*Task).ToMapWithLogs())
 		return true
 	})
 	return out
@@ -618,7 +740,12 @@ func (q *TaskQueue) runAccountTask(account string, t *Task) {
 		}
 		q.mu.Unlock()
 	}()
-	defer q.evict(t.ID)
+	defer func() {
+		// 已取消并立即被单条删除的任务不在映射中，不再把它的 ID 重新登记成 ghost 终态。
+		if _, ok := q.tasks.Load(t.ID); ok {
+			q.evict(t.ID)
+		}
+	}()
 
 	// 排队期间被取消则不再执行任务体。
 	if t.Cancelled() {
@@ -648,6 +775,7 @@ func (q *TaskQueue) runAccountTask(account string, t *Task) {
 			t.set("failed", -1, err.Error())
 		} else {
 			t.set("done", 100, "")
+			t.AddLog("ok", "任务执行完成", 100)
 		}
 	}()
 }
@@ -659,11 +787,27 @@ func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
 // SubmitInLane 提交到指定调度通道（如 账号+平台）。同一通道内最多 concurrency 个并发，
 // 不同通道（不同账号或同一账号的不同平台）互不阻塞。lane 为空时退回 account。
 func (q *TaskQueue) SubmitInLane(name, action, account, lane string, fn TaskFunc) *Task {
+	return q.SubmitInLaneWithPayload(name, action, account, lane, nil, fn)
+}
+
+// SubmitInLaneWithPayload 与 SubmitInLane 相同，但在入队启动前写入 payload 副本。
+// 避免任务启动极快时读到空 payload（例如验证码记录/重启续跑依赖原任务参数）。
+func (q *TaskQueue) SubmitInLaneWithPayload(name, action, account, lane string, payload map[string]interface{}, fn TaskFunc) *Task {
 	if lane == "" {
 		lane = account
 	}
+	var payloadCopy map[string]interface{}
+	if len(payload) > 0 {
+		payloadCopy = make(map[string]interface{}, len(payload))
+		for k, v := range payload {
+			payloadCopy[k] = v
+		}
+	}
 	id := fmt.Sprintf("T%d-%d", time.Now().UnixMilli(), q.seq.Add(1))
-	t := &Task{ID: id, Name: name, Account: account, Lane: lane, Action: action, Status: "queued", Created: time.Now().UnixMilli(), done: make(chan struct{}), fn: fn, q: q}
+	now := time.Now().UnixMilli()
+	t := &Task{ID: id, Name: name, Account: account, Lane: lane, Action: action, Status: "queued", Created: now, done: make(chan struct{}), fn: fn, q: q,
+		Payload: payloadCopy,
+		Logs:    []TaskLogEntry{{Time: now, Level: "info", Message: "任务已提交，等待执行", Progress: 0}}}
 	q.tasks.Store(id, t)
 	if !q.enqueue(t) {
 		// 单账号排队达到上限：直接以失败终态返回，避免无界堆积。
@@ -716,6 +860,52 @@ func (q *TaskQueue) Get(id string) map[string]interface{} {
 		return v.(*Task).ToMap()
 	}
 	return nil
+}
+
+// Logs 返回指定任务的详细日志副本；第二个返回值表示任务是否存在。
+func (q *TaskQueue) Logs(id string) ([]TaskLogEntry, bool) {
+	if v, ok := q.tasks.Load(id); ok {
+		return v.(*Task).LogsSnapshot(), true
+	}
+	return nil, false
+}
+
+// GetWithLogs 在同一任务快照中返回摘要与完整详细日志，避免两次查表之间被删除导致状态错位。
+func (q *TaskQueue) GetWithLogs(id string) (map[string]interface{}, []TaskLogEntry, bool) {
+	if v, ok := q.tasks.Load(id); ok {
+		task, logs := v.(*Task).snapshotWithLogs()
+		return task, logs, true
+	}
+	return nil, nil, false
+}
+
+// Delete 删除单个任务记录及其详细日志。运行中/排队中的任务需要先取消，避免留下无主 goroutine。
+// 已结束任务删除后同步从 tasks.json 移除。
+func (q *TaskQueue) Delete(id string) (bool, string) {
+	v, ok := q.tasks.Load(id)
+	if !ok {
+		return false, "任务不存在"
+	}
+	t := v.(*Task)
+	if st := t.status(); !isTerminal(st) {
+		return false, "运行中或排队中的任务请先取消，再删除记录"
+	}
+	q.tasks.Delete(id)
+	q.terminalMu.Lock()
+	out := q.terminal[:0]
+	for _, tid := range q.terminal {
+		if tid != id {
+			out = append(out, tid)
+		}
+	}
+	q.terminal = out
+	delete(q.terminalSet, id)
+	q.terminalMu.Unlock()
+	select {
+	case q.dirtySignal <- struct{}{}:
+	default:
+	}
+	return true, ""
 }
 
 func (q *TaskQueue) List(status string) []map[string]interface{} {

@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.7.1"
+const appVersion = "1.7.2"
 
 // Server Web 服务。
 type Server struct {
@@ -450,6 +450,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			} else {
 				out = core.M("error", "not found")
 			}
+		case "/api/tasks/logs":
+			id := q.Get("id")
+			task, logs, ok := s.queue.GetWithLogs(id)
+			if !ok {
+				out = core.M("ok", false, "error", "任务不存在或已删除")
+			} else {
+				out = core.M("ok", true, "id", id, "task", task, "logs", logs)
+			}
 		case "/api/logs":
 			out = s.logsAfter(q.Get("after"))
 		case "/api/login/poll":
@@ -801,6 +809,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/tasks/clear":
 			n := s.queue.ClearFinished()
 			out = core.M("ok", true, "count", n)
+		case "/api/tasks/delete":
+			id := core.JStr(d, "id")
+			ok, msg := s.queue.Delete(id)
+			m := core.M("ok", ok, "id", id)
+			if !ok {
+				m["error"], m["message"] = msg, msg
+			}
+			out = m
 		case "/api/logs/clear":
 			// scope=activity 只清任务动态；scope=logs 或空 只清运行日志。
 			// 两者分开，避免清一个连带丢另一个的数据。
@@ -1175,6 +1191,9 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 		}
 		rows, err := s.CoursesFn(plat, acc, false)
 		if err != nil {
+			if s.captchaStore != nil && core.IsCaptchaError(err.Error()) {
+				s.captchaStore.AddRac(acc, plat, "brush", t.Name, err.Error(), "", t.Payload)
+			}
 			return err
 		}
 		picked := []core.CourseRow{}
@@ -1269,7 +1288,11 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 			if s.RedoFn == nil {
 				return fmt.Errorf("作业重做未实现")
 			}
-			return s.RedoFn(acc, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
+			herr := s.RedoFn(acc, items, cb, func(p map[string]interface{}) { t.SetPreview(p) }, func() bool { return cancelled() })
+			if herr != nil && s.captchaStore != nil && core.IsCaptchaError(herr.Error()) {
+				s.captchaStore.Add(acc, plat, action, t.Name, herr.Error(), t.Payload)
+			}
+			return herr
 		}
 		if s.DoHomeworkFn == nil {
 			return fmt.Errorf("作业未实现")
@@ -1283,19 +1306,27 @@ func (s *Server) runTask(t *core.Task, action string, d map[string]interface{}, 
 	return fmt.Errorf("未知动作：%s", action)
 }
 
-// confirmCaptcha 标记验证码记录已处理，并用保存的原任务 payload 重新提交续跑。
+// confirmCaptcha 用保存的原任务 payload 重新提交续跑；提交失败时保持待处理，允许修正后重试。
 // 返回新的（或复用的）任务 ID；调用方负责关闭对应验证码浏览器会话（如有）。
 func (s *Server) confirmCaptcha(id string) (string, error) {
-	item, ok := s.captchaStore.Resolve(id)
+	item, ok := s.captchaStore.Get(id)
 	if !ok {
-		return "", fmt.Errorf("验证码记录不存在或已处理")
+		return "", fmt.Errorf("验证码记录不存在")
+	}
+	if item.Resolved {
+		return "", fmt.Errorf("验证码记录已处理")
 	}
 	payload := item.Payload
 	if payload == nil {
 		return "", fmt.Errorf("该验证码没有可续跑的任务参数")
 	}
+	// 先原子认领再提交；提交失败则恢复未处理，避免记录被提前消耗后无法重试。
+	if _, ok := s.captchaStore.Resolve(id); !ok {
+		return "", fmt.Errorf("验证码记录已处理")
+	}
 	tid, err := s.submitTask(item.TaskName, payload)
 	if err != nil {
+		s.captchaStore.Unresolve(id)
 		return "", err
 	}
 	s.log("info", "验证码已确认，任务 "+tid+" 继续运行")
@@ -1333,11 +1364,45 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 		return existing, nil
 	}
 	lane := taskLaneKey(acc, platform)
-	t := s.queue.SubmitInLane(name, action, acc, lane, func(t *core.Task, cb func(string, float64, string)) error {
+	t := s.queue.SubmitInLaneWithPayload(name, action, acc, lane, payload, func(t *core.Task, cb func(string, float64, string)) error {
 		return s.runTask(t, action, payload, cb)
 	})
-	t.SetPayload(payload)
+	t.AddLog("info", taskSubmitSummary(name, payload, acc), 0)
 	return t.ID, nil
+}
+
+var taskSubmitActionLabels = map[string]string{
+	"brush": "刷课", "doHomework": "作业", "redoHomework": "重做作业", "doTaskPointHomework": "任务点作业",
+}
+
+func taskSubmitSummary(name string, payload map[string]interface{}, acc string) string {
+	action := core.JStr(payload, "action")
+	label := taskSubmitActionLabels[action]
+	if label == "" {
+		label = action
+	}
+	parts := []string{fmt.Sprintf("提交%s：%s", label, name), "账号 " + acc}
+	if plat := core.JStr(payload, "platform"); plat != "" {
+		parts = append(parts, "平台 "+plat)
+	}
+	if items := core.JArr(payload["items"]); len(items) > 0 {
+		names := []string{}
+		for _, raw := range items {
+			if n := strings.TrimSpace(core.JStr(core.JObj(raw), "name")); n != "" {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 0 {
+			if len(names) > 12 {
+				total := len(names)
+				names = append(names[:12], fmt.Sprintf("等共 %d 项", total))
+			}
+			parts = append(parts, "目标："+strings.Join(names, "、"))
+		}
+	} else if keys := payloadKeys(payload); len(keys) > 0 {
+		parts = append(parts, "目标："+strings.Join(keys, "、"))
+	}
+	return strings.Join(parts, "；")
 }
 
 // taskLaneKey 调度通道：同账号不同平台互不阻塞，同账号同平台保持串行。

@@ -154,6 +154,22 @@ func (c *CaptchaStore) Resolve(id string) (CaptchaItem, bool) {
 	return CaptchaItem{}, false
 }
 
+// Unresolve 在确认后重新入队失败时恢复待处理状态，避免记录被提前消耗。
+func (c *CaptchaStore) Unresolve(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	items := c.load()
+	for i := range items {
+		if items[i].ID == id && items[i].Resolved {
+			items[i].Resolved = false
+			items[i].ResolvedAt = 0
+			c.save(items)
+			return true
+		}
+	}
+	return false
+}
+
 // ClearResolved 清除已处理项。
 func (c *CaptchaStore) ClearResolved() int {
 	c.mu.Lock()

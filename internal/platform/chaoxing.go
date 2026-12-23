@@ -271,7 +271,6 @@ var (
 	reTag        = regexp.MustCompile(`<[^>]+>`)
 	reCPI        = regexp.MustCompile(`cpi=([^&]*)`)
 	reCurID      = regexp.MustCompile(`(?i)\bid\s*=\s*["']cur(\d{1,20})["']`)
-	reLiBlock    = regexp.MustCompile(`(?is)<li\b[^>]*>.*?</li>`)
 	reFileList   = regexp.MustCompile(`(?is)<ul\b[^>]*class\s*=\s*["'][^"']*file-list[^"']*["'][^>]*>.*?</ul>`)
 	reLiFileID   = regexp.MustCompile(`(?i)<li\b[^>]*\bfileid\s*=\s*["']([^"']*)["'][^>]*>`)
 	reClickTitle = regexp.MustCompile(`(?is)<a\b[^>]*class\s*=\s*["'][^"']*clicktitle[^"']*["'][^>]*>(.*?)</a>`)
@@ -748,8 +747,8 @@ var reCxZeroPoints = regexp.MustCompile(`class="catalog_points[^"]*"[^>]*>\s*0\s
 var reChapterItemStart = regexp.MustCompile(`(?i)<div\b[^>]*class=["'][^"']*chapter_item[^"']*["'][^>]*>`)
 
 // chapterOwnSection 去掉父章节 li 中嵌套的子章节列表，只保留节点自身状态。
-// 学习通的树形章节目录用嵌套 <li> 表达父子关系，原 reLiBlock 会把父节点和第一个子节点
-// 拼成一块：父节点空任务点会误读到子节点的 knowledgeJobCount / 已完成标记，子节点又被漏计。
+// 学习通的树形章节目录用嵌套 <li> 表达父子关系，直接按 <li> 正则整块匹配会把父节点和
+// 第一个子节点拼成一块：父节点空任务点误读子节点标记，子节点又被漏计。
 func chapterOwnSection(li string) string {
 	low := strings.ToLower(li)
 	if i := strings.Index(low, "<ul"); i >= 0 {

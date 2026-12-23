@@ -265,6 +265,8 @@ async function renderPlatCards(){
   // 有验证缓存时：每个账号用自己那一行做三态判定；没验证过才回退到 /api/accounts 的 bool。
   const statusMap={};
   if(PLAT_STATUS.length) for(const r of PLAT_STATUS) statusMap[r.slug]=r;
+  // 平台登录页的当前标记只跟随右上角全局账号；选择“全部账号”(selectedAccount='')时一个都不标记。
+  const activeSlug=selectedAccount||'';
   const cards=ACCOUNTS.map(a=>{
     const st=statusMap[a.slug];
     const verified=!!st;
@@ -280,7 +282,7 @@ async function renderPlatCards(){
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
       <div class="row wrap platform-actions" style="gap:6px">
-        ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
+        ${a.slug===activeSlug?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
         <button class="btn sm" onclick="refreshAccount(${js(a.slug)})" title="刷新该账号三平台状态">刷新</button>
         <button class="btn sm" onclick="renameAccount(${js(a.slug)},${js(a.name)})" title="重命名账号（登录态不受影响）">改名</button>
         <button class="btn sm danger" onclick="deleteAccount(${js(a.slug)})" title="删除账号">删</button>
@@ -859,7 +861,7 @@ function taskTimeLabel(ts){
 }
 function taskCardSignature(t){
   const p=t.payload||{};
-  return [t.status,t.progress,t.name,t.message,t.type,t.action,t.account,p.platform].join('\u0001');
+  return [t.status,t.progress,t.name,t.message,t.type,t.action,t.account,p.platform,Number(t.logCount)||0].join('\u0001');
 }
 function taskCardHTML(t){
   const tid=String(t.id||'');
@@ -899,7 +901,10 @@ function taskCardHTML(t){
       <div class="task-message" title="${esc(msg)}">${esc(msg)}</div>
       <div class="task-foot">
         <span class="task-id" title="任务 ID：${esc(tid)}">${esc(tid)}</span>
-        ${active?`<button class="btn sm danger task-cancel-btn" onclick="cancelTask(${js(t.id)})">取消任务</button>`:''}
+        <div class="task-foot-actions">
+          <button class="btn sm task-log-btn" onclick="showTaskLogs(${js(t.id)})" title="查看该任务的详细执行日志">📋 详细日志${Number(t.logCount)>0?` · ${Number(t.logCount)}`:''}</button>
+          ${active?`<button class="btn sm danger task-cancel-btn" onclick="cancelTask(${js(t.id)})">取消任务</button>`:`<button class="btn sm danger task-del-btn" onclick="deleteTaskRecord(${js(t.id)})" title="删除单个任务记录及其详细日志">🗑 删除</button>`}
+        </div>
       </div>
     </div>`;
 }
@@ -1028,6 +1033,72 @@ async function clearFinishedTasks(){
   if(!confirm('清除所有已完成/失败/已取消的任务记录？运行中和排队中的任务不受影响。')) return;
   const d=await post('/api/tasks/clear',{});
   toast('已清除 '+(d.count||0)+' 条'); renderTasks();
+}
+let _taskLogTimer=null,_taskLogId=null;
+function escTaskLogLine(l){
+  const lv=['info','ok','warn','err'].includes(l.level)?l.level:'info';
+  const t=Number(l.time)||0; const d=new Date(t); const pad=(n,w=2)=>String(n).padStart(w,'0');
+  const ts=isNaN(d.getTime())?'--:--:--':`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(),3)}`;
+  const pg=Number(l.progress);
+  return `<div class="task-log-line lv-${lv}"><span class="tl-time">${esc(ts)}</span><span class="tl-level">${esc(lv.toUpperCase())}</span><span class="tl-msg">${esc(l.message||'')}</span>${Number.isFinite(pg)?`<span class="tl-prog">${esc(pg)}%</span>`:''}</div>`;
+}
+async function refreshTaskLogs(id){
+  if(!_taskLogId||_taskLogId!==id)return;
+  const d=await api('/api/tasks/logs?id='+encodeURIComponent(id));
+  if(!_taskLogId||_taskLogId!==id)return;
+  const box=$('taskLogList'), sum=$('taskLogSummary'), meta=$('taskLogMeta');
+  if(!box)return;
+  if(!d||d.ok===false||!d.task){ box.innerHTML='<div class="empty">任务不存在或已被删除</div>'; if(meta) meta.textContent=''; return; }
+  const t=d.task, metaInfo=taskStatusInfo(t.status);
+  const activeTask=t.status==='running'||t.status==='queued';
+  const delBtn=$('taskLogDeleteBtn');
+  if(delBtn){ delBtn.disabled=activeTask; delBtn.textContent=activeTask?'任务结束后可删除':'删除该任务记录'; delBtn.title=activeTask?'运行中/排队中请先取消任务再删除':''; }
+  if(sum){
+    const plat=TASK_PLATFORM_LABEL[String((t.payload||{}).platform||'')]||String((t.payload||{}).platform||'');
+    const when=taskTimeLabel(t.created);
+    sum.innerHTML=`<div class="task-log-title">${esc(t.name||'任务')}</div>
+      <div class="row wrap task-log-meta"><span class="task-status s-${metaInfo.cls}"><i></i>${esc(metaInfo.label)}</span><span>${esc(taskAccountLabel(t.account))}</span>${plat?`<span>${esc(plat)}</span>`:''}${when?`<span>${esc(when)}</span>`:''}<span>进度 ${Math.max(0,Math.min(100,Math.round(Number(t.progress)||0)))}%</span></div>
+      ${t.message?`<div class="task-log-current">当前：${esc(t.message)}</div>`:''}`;
+  }
+  const logs=Array.isArray(d.logs)?d.logs:[];
+  if(meta) meta.textContent=`${logs.length} 条日志${t.status==='running'?' · 实时更新':''}`;
+  if(!logs.length){ box.innerHTML='<div class="empty">暂无详细日志</div>'; return; }
+  const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<80;
+  box.innerHTML=logs.map(escTaskLogLine).join('');
+  if(nearBottom) box.scrollTop=box.scrollHeight;
+}
+async function showTaskLogs(id){
+  closeTaskLog();
+  _taskLogId=String(id||'');
+  let m=document.getElementById('taskLogModal');
+  if(!m){ m=document.createElement('div'); m.id='taskLogModal'; m.className='task-log-modal'; document.body.appendChild(m); }
+  m.style.display='grid';
+  m.innerHTML=`<div class="card task-log-dialog">
+    <div class="task-log-head"><div><div class="eyebrow">TASK LOG</div><h3>任务详细日志</h3></div><button class="btn sm" onclick="closeTaskLog()">关闭</button></div>
+    <div id="taskLogSummary"></div>
+    <div class="task-log-toolbar"><span id="taskLogMeta" class="small muted">加载中…</span></div>
+    <div id="taskLogList" class="task-log-list"><div class="empty">正在读取详细日志…</div></div>
+    <div class="task-log-foot"><span class="small muted">日志按时间顺序记录课程/作业进度、题目作答与异常信息；运行中任务实时追加，完成后保留。</span><button class="btn sm danger" id="taskLogDeleteBtn" onclick="deleteTaskRecord(${js(_taskLogId)})">删除该任务记录</button></div>
+  </div>`;
+  await refreshTaskLogs(_taskLogId);
+  if(_taskLogTimer) clearInterval(_taskLogTimer);
+  _taskLogTimer=setInterval(()=>{ if(current==='tasks'&&_taskLogId&&document.getElementById('taskLogModal')) refreshTaskLogs(_taskLogId); }, 1000);
+}
+function closeTaskLog(){
+  _taskLogId=null;
+  if(_taskLogTimer){ clearInterval(_taskLogTimer); _taskLogTimer=null; }
+  const m=document.getElementById('taskLogModal'); if(m) m.style.display='none';
+}
+async function deleteTaskRecord(id){
+  if(!confirm('删除这个任务记录及其详细日志？此操作只影响队列池记录，不会撤销已完成的刷课/作业结果。')) return;
+  const d=await post('/api/tasks/delete',{id});
+  if(d&&d.ok){
+    if(_taskLogId===String(id)) closeTaskLog();
+    toast('已删除任务记录和详细日志');
+    renderTasks();
+  }else{
+    toast('删除失败：'+((d&&(d.error||d.message))||''));
+  }
 }
 
 /* ---------- 日志 ---------- */
