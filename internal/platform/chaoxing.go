@@ -212,19 +212,20 @@ type cxJob struct {
 	Property  map[string]interface{} // 卡片 property（直播 streamName/vdoid/liveId 用）
 	KnowIDref string                 // property.knowledgeid（document/read 用）
 	// 风控新增字段（协议 §3.4）：分段/考点剪辑视频的起止时间，决定 clipTime 与 enc 签名。
-	StartTime             string // property.startTime
-	EndTime               string // property.endTime
-	RandomCaptureTime     string // status/property.randomCaptureTime
-	RandomCaptureTimeList string // status/property.randomFaceCaptureTimeList
-	FirstPlayFace         string // firstPlayFace
-	IsShowFaceCollect     string // isShowFaceCollection
-	SilentFaceCollect     string // silentFaceCollect
-	SupportHeartbeat      string // supportHeartbeat
-	EnableFastForward     string // enableFastForward
-	EnableSwitchWindow    string // enableSwitchWindow
-	VideoEnc              string // videoEnc（getvideohotdata 用）
-	CardNum               string // cards 卡片序号 num（_confirm_end 只读复查用）
-	KnowledgeID           string // 章节 knowledgeid（_confirm_end 只读复查用）
+	StartTime             string    // property.startTime
+	EndTime               string    // property.endTime
+	RandomCaptureTime     string    // status/property.randomCaptureTime
+	RandomCaptureTimeList string    // status/property.randomFaceCaptureTimeList
+	FirstPlayFace         string    // firstPlayFace
+	IsShowFaceCollect     string    // isShowFaceCollection
+	SilentFaceCollect     string    // silentFaceCollect
+	SupportHeartbeat      string    // supportHeartbeat
+	EnableFastForward     string    // enableFastForward
+	EnableSwitchWindow    string    // enableSwitchWindow
+	VideoEnc              string    // videoEnc（getvideohotdata 用）
+	CardNum               string    // cards 卡片序号 num（_confirm_end 只读复查用）
+	KnowledgeID           string    // 章节 knowledgeid（_confirm_end 只读复查用）
+	CardInfo              cxJobInfo // 该任务点所在 cards 页的 defaults（多任务点分页时每页 token 不同）
 }
 
 // StudyResult 对齐 chaoxing 的结果枚举。
@@ -335,11 +336,11 @@ func cxPctDenom(a, b int) int {
 // ---------- Cookie 持久化 ----------
 
 func qrPath(slug, stateDir string) string {
-	if !core.ValidSlug(slug) {
-		slug = "default"
-	}
 	if stateDir != "" {
 		return filepath.Join(stateDir, "qrcode_cx.png")
+	}
+	if !core.ValidSlug(slug) {
+		return ""
 	}
 	return filepath.Join("profiles", slug, "state", "qrcode_cx.png")
 }
@@ -350,7 +351,7 @@ func stateCookiePath(slug, stateDir string) string {
 		return filepath.Join(stateDir, "chaoxing_cookies.txt")
 	}
 	if !core.ValidSlug(slug) {
-		slug = "default"
+		return ""
 	}
 	return filepath.Join("profiles", slug, "state", "chaoxing_cookies.txt")
 }
@@ -739,19 +740,55 @@ func (s *Chaoxing) Courses(deep bool) ([]core.CourseRow, error) {
 // 用 ">已完成<" 精确匹配，避免命中 <style> 里的 .bntHoverTips CSS 注释。
 // 统计（decodeVideoProgress）与刷课（cxPoints）统一用此口径，消除两套判定的割裂。
 func chapterFinished(li string) bool {
-	return strings.Contains(li, "bntHoverTips") && strings.Contains(li, ">已完成<")
+	own := chapterOwnSection(li)
+	return strings.Contains(own, "bntHoverTips") && strings.Contains(own, ">已完成<")
 }
 
 var reCxZeroPoints = regexp.MustCompile(`class="catalog_points[^"]*"[^>]*>\s*0\s*<`)
+var reChapterItemStart = regexp.MustCompile(`(?i)<div\b[^>]*class=["'][^"']*chapter_item[^"']*["'][^>]*>`)
+
+// chapterOwnSection 去掉父章节 li 中嵌套的子章节列表，只保留节点自身状态。
+// 学习通的树形章节目录用嵌套 <li> 表达父子关系，原 reLiBlock 会把父节点和第一个子节点
+// 拼成一块：父节点空任务点会误读到子节点的 knowledgeJobCount / 已完成标记，子节点又被漏计。
+func chapterOwnSection(li string) string {
+	low := strings.ToLower(li)
+	if i := strings.Index(low, "<ul"); i >= 0 {
+		li, low = li[:i], low[:i]
+	}
+	if i := strings.Index(low, "<li"); i >= 0 {
+		if j := strings.Index(low[i+3:], "<li"); j >= 0 {
+			li = li[:i+3+j]
+		}
+	}
+	return li
+}
+
+// chapterItems 按 chapter_item 起始节点切出每个章节自身片段（父/子节点都各自保留）。
+func chapterItems(page string) []string {
+	locs := reChapterItemStart.FindAllStringIndex(page, -1)
+	out := make([]string, 0, len(locs))
+	for i, loc := range locs {
+		end := len(page)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		seg := chapterOwnSection(page[loc[0]:end])
+		if reCurID.MatchString(seg) {
+			out = append(out, seg)
+		}
+	}
+	return out
+}
 
 // chapterHasNoTasks 识别教师未放入任何任务点的空章节（catalog_points_yi=0）。
 // 新版章节若带 bntHoverTips/旧版进度标记/knowledgeJobCount 则不在此判定范围，
 // 避免把有真实任务点但暂未完成的章节误判为可跳过。
 func chapterHasNoTasks(li string) bool {
-	if strings.Contains(li, "bntHoverTips") || strings.Contains(li, "catalog_state") || strings.Contains(li, "knowledgeJobCount") {
+	own := chapterOwnSection(li)
+	if strings.Contains(own, "bntHoverTips") || strings.Contains(own, "catalog_state") || strings.Contains(own, "knowledgeJobCount") {
 		return false
 	}
-	return reCxZeroPoints.MatchString(li)
+	return reCxZeroPoints.MatchString(own)
 }
 
 // decodeVideoProgress 统计章节完成进度。
@@ -763,10 +800,7 @@ func (s *Chaoxing) decodeVideoProgress(courseID, clazzID, cpi string) (int, int,
 		return 0, 0, err
 	}
 	total, done := 0, 0
-	for _, li := range reLiBlock.FindAllString(r.Body, -1) {
-		if !reCurID.MatchString(li) {
-			continue
-		}
+	for _, li := range chapterItems(r.Body) {
 		total++
 		// 新口径：bntHoverTips 文案精确判定（含"已完成"即完成，含"N个待完成任务点"即未完成）。
 		if strings.Contains(li, "bntHoverTips") {

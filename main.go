@@ -8,9 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"coursehub/internal/web"
@@ -57,7 +55,7 @@ func main() {
 	if lanMode {
 		bindHost = "0.0.0.0" // 内网开放：监听所有网卡，允许局域网设备访问
 	}
-	// 先绑定端口，成功后再开浏览器，避免打开一个连不上的页面。
+	// 先绑定端口，成功后只启动服务；浏览器由用户自行打开。
 	listener, err := net.Listen("tcp", net.JoinHostPort(bindHost, port))
 	if err != nil {
 		fmt.Println("启动失败：", err)
@@ -70,27 +68,11 @@ func main() {
 	if lanMode {
 		fmt.Println("  ⚠ 内网开放已开启，局域网设备可访问（请确认网络可信）")
 	}
+	fmt.Println("  请在浏览器中手动打开：http://localhost:" + port)
 	fmt.Println("  关闭本窗口即停止服务")
 	fmt.Println()
 
-	go openBrowser("http://localhost:" + port)
-
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		fmt.Println("服务异常退出：", err)
-	}
-}
-
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	if cmd != nil {
-		go func() { _ = cmd.Run() }()
 	}
 }

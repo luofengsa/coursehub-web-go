@@ -106,7 +106,7 @@ func (s *LoginScanner) Overlay(accounts []map[string]interface{}) []map[string]i
 // Nickname 读取 profiles/<slug>/state/chaoxing_nickname.txt。
 func (s *LoginScanner) Nickname(slug string) string {
 	if slug == "" {
-		slug = "default"
+		return ""
 	}
 	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
 		return ""
@@ -122,7 +122,7 @@ func (s *LoginScanner) Nickname(slug string) string {
 // CASLOGC 是 URL 编码的 JSON，realName 字段即账号显示名（无需额外网络请求）。
 func (s *LoginScanner) ZhsNickname(slug string) string {
 	if slug == "" {
-		slug = "default"
+		return ""
 	}
 	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
 		return ""

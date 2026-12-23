@@ -51,6 +51,13 @@ func TestPreparedCxWorkPreviewAndSkipped(t *testing.T) {
 	if !skip.Skipped() || skip.QuestionCount() != 0 || skip.PreviewPayload() != nil || skip.SkipMessage() != "无需作答" {
 		t.Fatalf("skipped prepared work mismatch")
 	}
+	if skip.IncompleteSkip() {
+		t.Fatal("普通已批阅跳过不应算未完成")
+	}
+	uncreated := &PreparedCxWork{name: "模拟测试", status: "skipped", skipMsg: "教师未创建完成该测验，平台暂无可答题目"}
+	if !uncreated.Skipped() || !uncreated.IncompleteSkip() {
+		t.Fatal("教师未创建完成必须标记为未完成跳过，不能虚报成功")
+	}
 	prep := &PreparedCxWork{
 		name:       "章节检测",
 		status:     "ready",

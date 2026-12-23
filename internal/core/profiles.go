@@ -50,7 +50,12 @@ type Profile struct {
 	Dir  string
 }
 
-func (p Profile) StateDir() string { return filepath.Join(p.Dir, "state") }
+func (p Profile) StateDir() string {
+	if p.Dir == "" {
+		return ""
+	}
+	return filepath.Join(p.Dir, "state")
+}
 
 // NamePath 账号显示名文件（slug 是目录名不可改，显示名单独存）。
 func (p Profile) NamePath() string { return filepath.Join(p.Dir, "name.txt") }
@@ -88,7 +93,7 @@ func (p *Profiles) SetDisplayName(slug, name string) error {
 // profileLocked 调用方须持锁。
 func (p *Profiles) profileLocked(slug string) Profile {
 	if !ValidSlug(slug) {
-		slug = "default"
+		return Profile{}
 	}
 	return Profile{slug, filepath.Join(p.ProfilesDir(), slug)}
 }
@@ -101,12 +106,8 @@ type Profiles struct {
 }
 
 func NewProfiles(root string) *Profiles {
-	p := &Profiles{Root: root}
-	// Current() 默认回落 default，确保它的目录存在，避免首次登录/刷课写 state 失败。
-	for _, sub := range []string{"state", "logs"} {
-		_ = os.MkdirAll(filepath.Join(p.ProfilesDir(), "default", sub), 0755)
-	}
-	return p
+	// 不预建任何账号：首次启动 profiles/ 为空，账号由用户在「平台登录」页自行创建。
+	return &Profiles{Root: root}
 }
 func (p *Profiles) ProfilesDir() string { return filepath.Join(p.Root, "profiles") }
 func (p *Profiles) CurrentFile() string { return filepath.Join(p.Root, "current.txt") }
@@ -120,14 +121,38 @@ func (p *Profiles) Current() string {
 // currentLocked 调用方须持读锁或写锁。
 func (p *Profiles) currentLocked() string {
 	b, err := os.ReadFile(p.CurrentFile())
+	if err == nil {
+		s := strings.TrimSpace(string(b))
+		if ValidSlug(s) {
+			if st, e := os.Stat(filepath.Join(p.ProfilesDir(), s)); e == nil && st.IsDir() {
+				return s
+			}
+		}
+	}
+	// current.txt 缺失/非法或指向已删除账号：选择第一个已存在档案；一个都没有则返回空。
+	return p.firstProfileSlugLocked()
+}
+
+func (p *Profiles) firstProfileSlugLocked() string {
+	entries, err := os.ReadDir(p.ProfilesDir())
 	if err != nil {
-		return "default"
+		return ""
 	}
-	s := strings.TrimSpace(string(b))
-	if s == "" || !ValidSlug(s) {
-		return "default"
+	best := ""
+	var bestMod int64
+	for _, e := range entries {
+		if !e.IsDir() || !ValidSlug(e.Name()) {
+			continue
+		}
+		mod := int64(0)
+		if info, err := e.Info(); err == nil {
+			mod = info.ModTime().UnixNano()
+		}
+		if best == "" || mod < bestMod || (mod == bestMod && e.Name() < best) {
+			best, bestMod = e.Name(), mod
+		}
 	}
-	return s
+	return best
 }
 
 func (p *Profiles) Switch(slug string) error {
@@ -187,6 +212,7 @@ func (p *Profiles) Create(name string) (string, error) {
 		return "", fmt.Errorf("无效的档案名：%q", name)
 	}
 	dir := filepath.Join(p.ProfilesDir(), slug)
+	first := p.firstProfileSlugLocked() == ""
 	if err := os.MkdirAll(filepath.Join(dir, "state"), 0755); err != nil {
 		return "", err
 	}
@@ -195,6 +221,9 @@ func (p *Profiles) Create(name string) (string, error) {
 	}
 	// 保存用户输入的显示名（保留原始输入，slug 才是规范化目录名）。
 	_ = atomicWrite(filepath.Join(dir, "name.txt"), []byte(strings.TrimSpace(name)))
+	if first || p.currentLocked() == "" {
+		_ = atomicWrite(p.CurrentFile(), []byte(slug))
+	}
 	return slug, nil
 }
 
@@ -211,7 +240,7 @@ func (p *Profiles) Delete(slug string) bool {
 	if err := os.RemoveAll(dir); err != nil {
 		return false
 	}
-	// 删除的是当前账号：切换到剩余第一个档案（无则写空，让 Current() 回落到 default）
+	// 删除的是当前账号：切换到剩余第一个档案；无剩余档案时清空 current.txt。
 	// 全程在写锁内用 Locked 版本，避免重入死锁与并发交叉覆盖 current.txt。
 	if slug == p.currentLocked() {
 		remain := p.listLocked()
@@ -277,6 +306,9 @@ func (p *Profiles) LoginStatus() LoginStatus {
 
 // ProfileLoginStatus 读取指定档案的三平台登录态（文件存在即 true）。
 func (p *Profiles) ProfileLoginStatus(slug string) LoginStatus {
+	if !ValidSlug(slug) {
+		return LoginStatus{}
+	}
 	dir := p.Profile(slug).StateDir()
 	zhs := fileExists(filepath.Join(dir, "cookies.json"))
 	icve := fileExists(filepath.Join(dir, "session.json")) || fileExists(filepath.Join(dir, "mooc_token.json"))

@@ -78,6 +78,13 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"doTaskPointHomework",
 		"老师布置 + 其他内容",
 		"运行中任务已实时生效",
+		"queueMetricValues",
+		"运行中 ${running} · 排队中 ${queued}",
+		"initCustomSelects",
+		"cselect-wrap",
+		"cselect-menu",
+		"clearPageAccountOverrides",
+		"return selectedAccount||''",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

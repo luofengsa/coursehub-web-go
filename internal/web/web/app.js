@@ -9,20 +9,29 @@ let ACCOUNTS = [];   // [{slug,name,...}]
 const PLATS = [['zhs','智慧树/知到'],['icve','智慧职教'],['chaoxing','学习通']];
 const platLabel = k => (PLATS.find(p=>p[0]===k)||[k,k])[1];
 const platOptions = (sel='') => `<option value="" ${sel===''?'selected':''}>全部平台</option>`+PLATS.map(([v,n])=>`<option value="${v}" ${v===sel?'selected':''}>${n}</option>`).join('');
-async function loadAccounts(){ const d=await api('/api/accounts'); ACCOUNTS=d.items||[]; return ACCOUNTS; }
+async function loadAccounts(){
+  const d=await api('/api/accounts'); if(!Array.isArray(d.items)) return ACCOUNTS;
+  ACCOUNTS=d.items;
+  // 全局账号已不存在（被删除/改名/换数据目录）时清空选择，避免继续用陈旧 slug 过滤。
+  if(selectedAccount&&!ACCOUNTS.some(a=>a.slug===selectedAccount)){
+    selectedAccount=''; try{ localStorage.removeItem('ch-account'); }catch(e){} clearPageAccountOverrides();
+  }
+  return ACCOUNTS;
+}
 const accountOptions = (withAll=false) => (withAll?`<option value="">全部账号</option>`:'')+ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===selectedAccount?'selected':''}>${esc(a.name)}</option>`).join('');
+function clearPageAccountOverrides(){ for(const k of ['courses','homework']){ try{ delete window['pageAccount_'+k]; }catch(e){ window['pageAccount_'+k]=undefined; } } }
 function setAccount(v){
   selectedAccount=v; localStorage.setItem('ch-account',v);
-  // 同步到所有页面级选择，保证进入课程/作业等页默认跟随全局账号
-  for(const k of ['courses','homework']) window['pageAccount_'+k]=v;
+  // 清掉页面级临时覆盖，课程/作业页重新跟随右上角全局账号。
+  clearPageAccountOverrides();
   refresh();
 }
 const PAGES = [
   ['dashboard','总览','⌂','一切从这里开始，掌握全局'],
   ['platforms','平台登录','◉','所有账号的三平台登录状态与入口'],
   ['courses','课程','▤','三平台课程与章节进度'],
-  ['signin','签到','☑','学习通课堂签到 · 二维码模拟扫码提交'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
+  ['signin','签到','☑','学习通课堂签到 · 二维码模拟扫码提交'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
   ['proxies','代理池','⇢','代理节点与健康检查'],
   ['schedules','计划任务','◷','定时与周期任务'],
@@ -35,7 +44,7 @@ const PAGES = [
 
 /** 页面级账号选择：默认跟随全局账号（''=未指定），可在页面内临时覆盖 */
 function accountPicker(page, onchange){
-  const cur=pageAcc(page); // 默认「全部账号」，与加载逻辑一致
+  const cur=pageAcc(page); // 未单独选择时跟随右上角全局账号（全局为空则为全部账号）
   return `<div class="card account-picker" style="margin-bottom:16px;border-left:3px solid var(--hi)">
     <div class="row wrap account-picker-row" style="gap:10px">
       <b class="account-picker-title">选择账号</b>
@@ -47,10 +56,10 @@ function accountPicker(page, onchange){
     </div></div>`;
 }
 function pageAcc(page){
-  // 课程/作业页默认按「全部账号」聚合，只有用户显式选了具体账号才返回该 slug。
-  // 之前回退到 selectedAccount（右上角全局账号）会导致默认只查单个账号、缓存空时显示"没有课程"。
-  if(Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page)) return window['pageAccount_'+page];
-  return '';
+  // 页面内选择器可临时覆盖；未覆盖时跟随右上角全局账号，全局为空才显示全部账号。
+  const key='pageAccount_'+page;
+  if(Object.prototype.hasOwnProperty.call(window,key)) return window[key];
+  return selectedAccount||'';
 }
 /** 状态保留：把每页筛选值存 localStorage，切页面回来恢复 */
 function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, value); }catch(e){} }
@@ -100,7 +109,7 @@ function updateFabCount(){
   const b=$('hwFabCount'); if(!b) return;
   b.textContent=n; b.style.display=n>0?'grid':'none';
 }
-function go(k){ if(current==='signin'&&typeof stopSignCamera==='function') stopSignCamera(); if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} if(window._signWatchTimer){clearInterval(window._signWatchTimer);window._signWatchTimer=null;} current=k; renderNav(); refresh(); }
+function go(k){ if(current==='signin'&&typeof stopSignCamera==='function') stopSignCamera(); if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} if(window._signWatchTimer){clearInterval(window._signWatchTimer);window._signWatchTimer=null;} if(k==='courses'||k==='homework') clearPageAccountOverrides(); current=k; renderNav(); refresh(); }
 
 function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,signin:pageSignin,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,changelog:pageChangelog}[current]; fn&&fn(); api('/api/health').then(setHealthUI).catch(()=>{});
   api('/api/captchas').then(d=>updateCapBadge(d.pending||0)).catch(()=>{});
@@ -115,7 +124,7 @@ function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar)
   let sel=bar.querySelector('#accSel');
   const opts=accountOptions(true);
   if(!sel){ sel=document.createElement('select'); sel.id='accSel'; sel.className='btn sm'; sel.onchange=e=>setAccount(e.target.value); bar.insertBefore(sel,bar.firstChild); }
-  sel.innerHTML=opts; sel.value=selectedAccount;
+  sel.innerHTML=opts; sel.value=selectedAccount; if(sel._cselect) syncCustomSelect(sel);
 }
 
 /* ---------- 总览 ---------- */
@@ -123,8 +132,11 @@ async function pageDashboard(){
   await loadAccounts(); // 先加载账号，否则下拉只剩"全部账号"
   $('content').innerHTML=`<div class="dash-acc-wrap"><b>当前账号</b>
       <select id="dashAcc" class="global-acc" onchange="setAccount(this.value)">${accountOptions(true)}</select></div>
+    ${ACCOUNTS.length===0?`<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
+      <div class="row spread wrap" style="gap:12px"><div><b style="font-size:16px">还没有账号</b><div class="small muted" style="margin-top:4px">账号由你自行创建；创建后登录态与配置独立保存。也可以先前往「平台登录」页再新建。</div></div>
+      <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="newAccountPrompt()">＋ 新建账号</button><button class="btn" onclick="go('platforms')">平台登录</button></div></div></div>`:''}
     <div class="grid g4" id="metrics"></div><div class="section" id="dash2"></div>`;
-  const da=$('dashAcc'); if(da) da.value=selectedAccount;
+  const da=$('dashAcc'); if(da){ da.value=selectedAccount; if(da._cselect) syncCustomSelect(da); }
   const [tq,ac,bank,ai]=await Promise.all([
     api('/api/tasks'),api('/api/accounts'),
     api('/api/bank-cache').catch(()=>({count:0})),
@@ -133,17 +145,23 @@ async function pageDashboard(){
   const accounts=ac.items||[];
   const loggedCount=accounts.filter(a=>a.zhs||a.icve||a.chaoxing).length;
   const aiCount=Object.keys(ai.answers||{}).length;
+  const qm=queueMetricValues(tq.stats);
   $('metrics').innerHTML=[
     ['已登录账号', loggedCount+'/'+accounts.length, '共 '+accounts.length+' 个档案'],
-    ['队列任务', tq.stats?.running??0, '运行中 / 共 '+(tq.stats?.total??0)],
+    ['队列任务', qm[0], qm[1], 'metricQueue'],
     ['题库缓存', bank.count??0, '已缓存题目答案'],
     ['AI 题库', aiCount, 'AI 答过的题'],
-  ].map(([l,v,f])=>`<div class="card metric"><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
+  ].map(([l,v,f,id])=>`<div class="card metric"${id?` id="${id}"`:''}><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
   $('dash2').innerHTML=`<div class="card" id="progCard"></div><div class="card"><h3>快速开始</h3><div class="desc">常用操作一步到位</div>
     <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('settings')">设置</button><button class="btn" onclick="go('banks')">题库</button></div></div>`;
   renderProgCard(tq.items||[]);
   if(window._progTimer)clearInterval(window._progTimer);
-  window._progTimer=setInterval(()=>{if(current==='dashboard')api('/api/tasks').then(d=>renderProgCard(d.items||[]));},2000);
+  window._progTimer=setInterval(()=>{if(current!=='dashboard')return;api('/api/tasks').then(d=>{if(!d)return;renderProgCard(d.items||[]);if(d.stats){const [v,f]=queueMetricValues(d.stats);const card=$('metricQueue');if(card){const ve=card.querySelector('.val'),fe=card.querySelector('.foot');if(ve)ve.textContent=v;if(fe)fe.textContent=f;}}});},2000);
+}
+// 总览「队列任务」只反映当前活跃任务（运行中+排队中）；历史已完成/失败/取消不纳入当前队列。
+function queueMetricValues(stats){
+  const running=Number((stats&&stats.running)||0), queued=Number((stats&&stats.queued)||0);
+  return [running+queued, `运行中 ${running} · 排队中 ${queued}`];
 }
 function renderProgCard(items){
   const el=$('progCard'); if(!el)return;
@@ -283,12 +301,14 @@ async function refreshAccount(slug){
 async function switchAccount(slug){
   await post('/api/accounts/switch',{slug});
   selectedAccount=slug; localStorage.setItem('ch-account',slug);
+  clearPageAccountOverrides();
   toast('已切换到 '+slug); refresh();
 }
 async function deleteAccount(slug){
   if(!confirm('删除账号 '+slug+'？它的登录态和配置会一起删除。')) return;
   await post('/api/accounts/delete',{slug});
   selectedAccount=''; localStorage.removeItem('ch-account');
+  clearPageAccountOverrides();
   toast('已删除'); refresh();
 }
 async function renameAccount(slug, oldName){
@@ -299,10 +319,37 @@ async function renameAccount(slug, oldName){
   else toast('改名失败：'+(d.error||''));
 }
 async function newAccountPrompt(){
-  const name=prompt('新档案名称');
-  if(!name||!name.trim()) return;
-  const d=await post('/api/accounts/create',{name:name.trim()});
-  toast(d.slug?'已创建：'+d.slug:'创建失败'); refresh();
+  let m=document.getElementById('accountModal');
+  if(!m){ m=document.createElement('div'); m.id='accountModal'; document.body.appendChild(m); }
+  m.style.cssText='display:grid;position:fixed;inset:0;background:rgba(15,23,42,.55);backdrop-filter:blur(4px);z-index:130;place-items:center;padding:16px';
+  m.innerHTML=`<div class="card" style="width:min(460px,100%);max-width:100%;box-shadow:var(--shadow)">
+    <div class="eyebrow">ACCOUNT</div>
+    <h3 style="font-size:19px;margin:2px 0 6px">新建账号</h3>
+    <div class="desc" style="margin-bottom:14px">账号由你自行创建；登录态与配置会独立保存在该账号档案中。</div>
+    <input id="newAccName" type="text" placeholder="输入账号名称，例如：我的学习号" autocomplete="off" style="width:100%" onkeydown="if(event.key==='Enter')createAccountFromModal()">
+    <div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn" onclick="closeAccountModal()">取消</button>
+      <button class="btn primary" onclick="createAccountFromModal()">创建账号</button>
+    </div></div>`;
+  setTimeout(()=>{ const el=$('newAccName'); if(el) el.focus(); }, 30);
+}
+function closeAccountModal(){ const m=document.getElementById('accountModal'); if(m) m.remove(); }
+async function createAccountFromModal(){
+  const el=$('newAccName'); const name=((el&&el.value)||'').trim();
+  if(!name){ toast('请输入账号名称'); if(el) el.focus(); return; }
+  const d=await post('/api/accounts/create',{name});
+  if(d&&d.slug){
+    closeAccountModal();
+    selectedAccount=d.slug;
+    try{ localStorage.setItem('ch-account',d.slug); }catch(e){}
+    clearPageAccountOverrides();
+    await post('/api/accounts/switch',{slug:d.slug});
+    toast('已创建账号：'+d.slug);
+    refresh();
+  }else{
+    toast('创建失败：'+((d&&(d.error||d.message))||''));
+    if(el) el.focus();
+  }
 }
 async function verifyAllAccounts(){
   const btn=$('verifyBtn'); if(btn){btn.disabled=true;btn.textContent='验证中…';}
@@ -656,6 +703,7 @@ async function queueBrushBatch(){
 /* ---------- 作业 ---------- */
 let HW_ROWS=[];
 async function pageHomework(){
+  if(!ACCOUNTS.length){ try{ await loadAccounts(); }catch(e){} }
   $('content').innerHTML=accountPicker('homework','renderHomeworkBody')+'<div id="hBody"></div>';
   renderHomeworkBody();
 }
@@ -2148,6 +2196,165 @@ async function doAddManual(){
 async function saveManual(){ const t=$('mqT').value.trim(),a=$('mqA').value.trim(); if(!t){toast('请填题目');return;} if(!a){toast('请填答案');return;} await post('/api/manual-answers/save',{title:t,answer:a}); pageBanks(); }
 
 /* ---------- 主题 ---------- */
+/* ---------- 自定义下拉组件（替代原生 select 弹层） ---------- */
+let _cselectOpen=null,_cselectHighlight=-1,_cselectScheduled=false;
+function ensureCSelectMenu(){
+  let m=document.getElementById('cselectMenu');
+  if(!m){ m=document.createElement('div'); m.id='cselectMenu'; m.className='cselect-menu'; m.setAttribute('role','listbox'); document.body.appendChild(m); }
+  return m;
+}
+function syncCustomSelect(select){
+  const c=select&&select._cselect; if(!c)return;
+  const opt=select.options[select.selectedIndex];
+  c.label.textContent=opt?opt.textContent:'';
+  const dis=!!select.disabled;
+  c.wrap.classList.toggle('cselect-disabled',dis);
+  c.trigger.disabled=dis;
+  c.wrap.style.display=select.style.display==='none'?'none':'';
+  const open=!!(_cselectOpen&&_cselectOpen.select===select);
+  c.wrap.classList.toggle('cselect-open',open);
+  c.trigger.setAttribute('aria-expanded',open?'true':'false');
+}
+function syncAllCustomSelects(){
+  document.querySelectorAll('select.cselect-native').forEach(select=>{
+    if(!select._cselect)return;
+    syncCustomSelect(select);
+    if(_cselectOpen&&_cselectOpen.select===select){
+      const sig=Array.from(select.options).map(o=>o.value+'|'+o.textContent+'|'+(o.disabled?1:0)).join('\u0001');
+      if(sig!==_cselectOpen.sig) openCustomSelect(select,false);
+    }
+  });
+  if(_cselectOpen&&!_cselectOpen.select.isConnected) closeCustomSelect();
+}
+function enhanceCustomSelect(select){
+  if(!select||select._cselect||select.classList.contains('cselect-native')||select.multiple||select.size>1)return;
+  const parent=select.parentNode; if(!parent)return;
+  const wrap=document.createElement('div'); wrap.className='cselect-wrap';
+  if(select.classList.contains('global-acc')||select.id==='dashAcc'||select.id==='accSel') wrap.classList.add('cselect-lg','cselect-global');
+  else if(select.closest('.account-picker')||select.id==='hKind') wrap.classList.add('cselect-lg');
+  ['width','minWidth','maxWidth','flex','flexGrow','flexShrink','flexBasis','margin','marginTop','marginRight','marginBottom','marginLeft'].forEach(k=>{ if(select.style[k]) wrap.style[k]=select.style[k]; });
+  if(select.style.flex&&String(select.style.flex).includes('1')) wrap.classList.add('cselect-flex');
+  const cs=getComputedStyle(select);
+  if(!select.style.minWidth&&cs.minWidth&&cs.minWidth!=='0px'&&cs.minWidth!=='auto') wrap.style.minWidth=cs.minWidth;
+  parent.insertBefore(wrap,select);
+  wrap.appendChild(select);
+  select.classList.add('cselect-native'); select.setAttribute('aria-hidden','true'); select.tabIndex=-1;
+  const trigger=document.createElement('button'); trigger.type='button'; trigger.className='cselect-trigger';
+  trigger.setAttribute('aria-haspopup','listbox'); trigger.setAttribute('aria-expanded','false');
+  const label=document.createElement('span'); label.className='cselect-value';
+  const caret=document.createElement('span'); caret.className='cselect-caret';
+  trigger.append(label,caret); wrap.appendChild(trigger);
+  select._cselect={wrap,trigger,label};
+  syncCustomSelect(select);
+  trigger.addEventListener('click',e=>{
+    e.preventDefault(); e.stopPropagation();
+    if(Date.now()-(select._cselectIgnoreClick||0)<250)return;
+    if(select.disabled)return;
+    if(_cselectOpen&&_cselectOpen.select===select) closeCustomSelect(true); else openCustomSelect(select,false);
+  });
+  trigger.addEventListener('keydown',e=>{
+    if(['ArrowDown','ArrowUp','Enter',' '].includes(e.key)){
+      e.preventDefault(); e.stopPropagation();
+      select._cselectIgnoreClick=Date.now();
+      openCustomSelect(select,true);
+    }
+  });
+  select.addEventListener('change',()=>syncCustomSelect(select));
+}
+function enhanceAllSelects(){ document.querySelectorAll('select:not(.cselect-native)').forEach(enhanceCustomSelect); }
+function scheduleEnhanceSelects(){ if(_cselectScheduled)return; _cselectScheduled=true; requestAnimationFrame(()=>{ _cselectScheduled=false; enhanceAllSelects(); syncAllCustomSelects(); }); }
+function positionCSelectMenu(menu,wrap){
+  const r=wrap.getBoundingClientRect();
+  const maxW=Math.max(140,window.innerWidth-16);
+  const w=Math.min(Math.max(r.width,180),maxW);
+  const maxH=Math.min(320,window.innerHeight*0.6);
+  menu.style.width=w+'px'; menu.style.left=Math.max(8,Math.min(r.left,window.innerWidth-w-8))+'px';
+  menu.style.maxHeight=maxH+'px'; menu.style.top='0px'; menu.style.visibility='hidden'; menu.classList.add('open');
+  const mh=Math.min(menu.scrollHeight,maxH);
+  let top=r.bottom+6;
+  if(top+mh>window.innerHeight-8 && r.top-6-mh>=8) top=r.top-6-mh;
+  top=Math.max(8,Math.min(top,window.innerHeight-mh-8));
+  menu.style.top=top+'px'; menu.style.visibility='';
+}
+function openCustomSelect(select,fromKeyboard){
+  if(!select||select.disabled)return;
+  closeCustomSelect();
+  const c=select._cselect; if(!c)return;
+  const menu=ensureCSelectMenu(); menu.innerHTML='';
+  const opts=Array.from(select.options);
+  if(!opts.length){ menu.innerHTML='<div class="cselect-empty">暂无可选项</div>'; }
+  else{
+    opts.forEach((opt,i)=>{
+      const b=document.createElement('button'); b.type='button'; b.className='cselect-option'+(i===select.selectedIndex?' selected':'');
+      b.disabled=!!opt.disabled; b.dataset.index=String(i); b.setAttribute('role','option'); b.setAttribute('aria-selected',i===select.selectedIndex?'true':'false');
+      b.textContent=opt.textContent||' ';
+      b.addEventListener('click',e=>{ e.preventDefault(); e.stopPropagation(); chooseCustomOption(select,i); });
+      b.addEventListener('mouseenter',()=>setCSelectHighlight(i,false));
+      menu.appendChild(b);
+    });
+  }
+  const sig=opts.map(o=>o.value+'|'+o.textContent+'|'+(o.disabled?1:0)).join('\u0001');
+  _cselectOpen={select,menu,sig}; _cselectHighlight=select.selectedIndex;
+  c.wrap.classList.add('cselect-open'); c.trigger.setAttribute('aria-expanded','true');
+  positionCSelectMenu(menu,c.wrap);
+  if(fromKeyboard){
+    const items=[...menu.querySelectorAll('.cselect-option:not(:disabled)')];
+    const sel=menu.querySelector('.cselect-option.selected:not(:disabled)')||items[0];
+    if(sel) sel.focus();
+  }
+}
+function setCSelectHighlight(i,scroll){
+  if(!_cselectOpen)return;
+  const opts=[..._cselectOpen.menu.querySelectorAll('.cselect-option')];
+  _cselectHighlight=i;
+  opts.forEach((b,idx)=>b.classList.toggle('highlight',idx===i));
+  if(scroll&&opts[i]) opts[i].scrollIntoView({block:'nearest'});
+}
+function moveCSelectHighlight(delta){
+  if(!_cselectOpen)return;
+  const opts=[..._cselectOpen.menu.querySelectorAll('.cselect-option')];
+  if(!opts.length)return;
+  let i=_cselectHighlight;
+  for(let step=0;step<opts.length;step++){
+    i=(i+delta+opts.length)%opts.length;
+    if(!opts[i].disabled){ setCSelectHighlight(i,true); if(_cselectOpen.menu.contains(document.activeElement)) opts[i].focus(); break; }
+  }
+}
+function chooseCustomOption(select,index){
+  const opt=select.options[index]; if(!opt||opt.disabled)return;
+  const changed=select.value!==opt.value;
+  select.selectedIndex=index;
+  syncCustomSelect(select);
+  closeCustomSelect(true);
+  if(changed){ select.dispatchEvent(new Event('input',{bubbles:true})); select.dispatchEvent(new Event('change',{bubbles:true})); }
+}
+function closeCustomSelect(refocus){
+  if(!_cselectOpen)return;
+  const {select,menu}=_cselectOpen;
+  menu.classList.remove('open'); _cselectOpen=null; _cselectHighlight=-1;
+  if(select&&select._cselect){
+    select._cselect.wrap.classList.remove('cselect-open'); select._cselect.trigger.setAttribute('aria-expanded','false');
+    if(refocus&&select.isConnected){ try{select._cselect.trigger.focus();}catch(e){} }
+  }
+}
+document.addEventListener('click',e=>{ if(!_cselectOpen)return; if(e.target.closest&&(e.target.closest('#cselectMenu')||e.target.closest('.cselect-wrap')))return; closeCustomSelect(); });
+document.addEventListener('keydown',e=>{
+  if(!_cselectOpen)return;
+  const inMenu=e.target&&e.target.closest&&e.target.closest('#cselectMenu');
+  if(e.key==='Escape'){ e.preventDefault(); closeCustomSelect(true); }
+  else if(e.key==='ArrowDown'){ e.preventDefault(); moveCSelectHighlight(1); }
+  else if(e.key==='ArrowUp'){ e.preventDefault(); moveCSelectHighlight(-1); }
+  else if(e.key==='Enter'&&!inMenu){ const idx=_cselectHighlight; if(idx>=0){ e.preventDefault(); chooseCustomOption(_cselectOpen.select,idx); } }
+});
+window.addEventListener('resize',()=>{ if(_cselectOpen&&_cselectOpen.select._cselect) positionCSelectMenu(_cselectOpen.menu,_cselectOpen.select._cselect.wrap); });
+window.addEventListener('scroll',e=>{ if(!_cselectOpen)return; if(e.target&&e.target.id==='cselectMenu')return; closeCustomSelect(); },true);
+function initCustomSelects(){
+  enhanceAllSelects();
+  new MutationObserver(()=>scheduleEnhanceSelects()).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled']});
+  setInterval(syncAllCustomSelects,250);
+  scheduleEnhanceSelects();
+}
+
 function applyThemeChrome(t){
   document.documentElement.dataset.theme=t;
   document.documentElement.style.colorScheme=t;
@@ -2156,7 +2363,7 @@ function applyThemeChrome(t){
 function initTheme(){ applyThemeChrome(localStorage.getItem('ch-theme')||'dark'); }
 $('themeBtn')&&$('themeBtn').addEventListener('click',()=>{ const t=document.documentElement.dataset.theme==='dark'?'light':'dark'; applyThemeChrome(t); localStorage.setItem('ch-theme',t); });
 
-initTheme(); refresh();
+initTheme(); initCustomSelects(); refresh();
 
 // 全局轮询待处理验证码：任何页面被 -12 拦截后，侧栏「验证码」角标自动出现；
 // 正在验证码页时，新增待处理项自动刷新列表（无需手动点「刷新列表」）。

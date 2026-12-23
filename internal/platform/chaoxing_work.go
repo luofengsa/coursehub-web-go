@@ -96,6 +96,11 @@ type PreparedCxWork struct {
 }
 
 func (p *PreparedCxWork) Skipped() bool { return p != nil && p.status == "skipped" }
+
+// IncompleteSkip 区分“平台未创建/无题目”的跳过：这种跳过不能算任务完成，平台任务点仍会挂起。
+func (p *PreparedCxWork) IncompleteSkip() bool {
+	return p != nil && p.status == "skipped" && strings.Contains(p.skipMsg, "教师未创建")
+}
 func (p *PreparedCxWork) SkipMessage() string {
 	if p == nil {
 		return ""
@@ -173,9 +178,14 @@ func (s *Chaoxing) prepareCxWorkByJob(job cxJob, course courseInfo, ji cxJobInfo
 		log.Printf("[chaoxing] 章节检测取题被服务端拒绝（403/门禁），当前账号环境无法作答：%s", job.Name)
 		return nil, fmt.Errorf("章节检测取题被服务端拒绝（403/门禁）")
 	}
+	// 先区分具体跳过原因：页面标题栏明确显示“教师未创建完成该测验”时平台没有题目可答，
+	// 任务点会一直挂起，不能当成已完成，也不能报告 100%。
+	if strings.Contains(page, "教师未创建完成") {
+		return &PreparedCxWork{name: job.Name, status: "skipped", skipMsg: "教师未创建完成该测验，平台暂无可答题目"}, nil
+	}
 	form, questions, noNeed := parseCxQuestions(page)
 	if noNeed {
-		return &PreparedCxWork{name: job.Name, status: "skipped", skipMsg: "章节检测无需作答（教师未创建/已批阅）"}, nil
+		return &PreparedCxWork{name: job.Name, status: "skipped", skipMsg: "章节检测已批阅，无需作答"}, nil
 	}
 	if os.Getenv("CX_WORK_DEBUG") == "1" {
 		log.Printf("[chaoxing] api/work debug questions=%d hasSingleQuesId=%v hasTiMu=%v hasForm=%v",
@@ -349,7 +359,7 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 		return false
 	}
 	if prep.Skipped() {
-		return true
+		return !prep.IncompleteSkip()
 	}
 	res, err := s.SubmitCxWork(prep)
 	return err == nil && res == "submitted"

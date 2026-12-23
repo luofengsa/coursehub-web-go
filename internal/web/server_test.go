@@ -328,9 +328,9 @@ func TestScanAllAccounts(t *testing.T) {
 	if !seen["accA"] || !seen["accB"] {
 		t.Fatalf("CoursesFn 未覆盖所有账号：%#v", seen)
 	}
-	// NewProfiles 会自动创建 default，加上 accA/accB 共 3 个档案 × 3 平台。
-	if len(courses.Courses) != 9 {
-		t.Fatalf("courses count = %d, want 9", len(courses.Courses))
+	// 不再自动创建 default：仅 accA/accB 两个档案 × 3 平台。
+	if len(courses.Courses) != 6 {
+		t.Fatalf("courses count = %d, want 6", len(courses.Courses))
 	}
 	for _, row := range courses.Courses {
 		if core.JStr(row, "account") == "" || core.JStr(row, "accountName") == "" {
@@ -347,8 +347,8 @@ func TestScanAllAccounts(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &cached); err != nil {
 		t.Fatal(err)
 	}
-	if len(cached.Courses) != 9 {
-		t.Fatalf("cached courses = %d, want 9", len(cached.Courses))
+	if len(cached.Courses) != 6 {
+		t.Fatalf("cached courses = %d, want 6", len(cached.Courses))
 	}
 
 	r = httptest.NewRequest("GET", "http://127.0.0.1:8090/api/homework", nil)
@@ -360,8 +360,8 @@ func TestScanAllAccounts(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &hw); err != nil {
 		t.Fatal(err)
 	}
-	if len(hw.Items) != 9 {
-		t.Fatalf("homework count = %d, want 9", len(hw.Items))
+	if len(hw.Items) != 6 {
+		t.Fatalf("homework count = %d, want 6", len(hw.Items))
 	}
 	for _, row := range hw.Items {
 		if core.JStr(row, "account") == "" {
