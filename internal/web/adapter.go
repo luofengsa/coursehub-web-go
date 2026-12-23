@@ -328,6 +328,15 @@ func (s *Server) Wire() {
 		slug := s.resolveAccount(account)
 		return cxPlain(slug).SubmitQRSign(req)
 	}
+	if s.config.GetBool("signin", "watch_enabled", false) {
+		dir := s.config.Get("signin", "watch_dir")
+		accs := splitSignWatchAccounts(s.config.Get("signin", "watch_accounts"))
+		if err := s.signinWatcher.Start(dir, accs); err != nil {
+			s.log("warn", "自动启动签到截图监听失败："+err.Error())
+		} else {
+			s.log("info", "签到截图监听已自动启动："+s.signinWatcher.Dir())
+		}
+	}
 
 	// 计划任务：dispatcher 把规则 payload 投递到任务队列（对齐 Java Scheduler→TaskQueue）。
 	s.scheduler = module.NewScheduler(filepath.Join(s.webDataDir, "schedules.json"),

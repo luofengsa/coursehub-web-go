@@ -12,3 +12,7 @@
 - [tong174/xxt-signin-helper](https://github.com/tong174/xxt-signin-helper)（`docs/PROTOCOL.md`）
 - [aquamarine5/ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker)（二维码格式解析、`signDetail` 过期校验与多账号连续代签流程参考）
 - [lihe-he/xuexitong](https://github.com/lihe-he/xuexitong)（`docs/protocol.md` 二维码抢签与状态码笔记参考）
+
+服务端二维码图片解码依赖：
+
+- [github.com/makiuchi-d/gozxing](https://github.com/makiuchi-d/gozxing) v0.1.1（MIT License，ZXing 的 Go 移植，用于监听截图文件夹时本地解码二维码）
