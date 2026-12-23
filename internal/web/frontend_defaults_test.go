@@ -33,7 +33,6 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"['signin','签到','☑'",
 		"二维码签到 / 模拟扫码提交",
 		"submitSigninQR()",
-		"openSignCamera()",
 		"scanSignImage(event)",
 		"window.jsQR",
 		"window.QR.encode",
@@ -47,10 +46,12 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"icvePwdBox",
 		"icveTab('qr')",
 		"paintLoginQr(plat",
-		"截图文件夹自动签到（持续监听）",
-		"startSigninWatch",
-		"/api/sign/watch/status",
-		"sigWatchEvents",
+		"持续扫码 · 一人扫码，多账号签到",
+		"startContinuousScan",
+		"stopContinuousScan",
+		"/api/sign/queue/status",
+		"/api/sign/qr/offer",
+		"setSignWatchAccounts",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
