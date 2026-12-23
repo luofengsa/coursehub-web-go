@@ -290,6 +290,12 @@ func (s *Chaoxing) getJobs(courseID, clazzID, cpi, pointID string) ([]cxJob, cxJ
 			}
 		}
 		out = append(out, jobs...)
+		// 实测学习通同一章节的全部附件（视频/文档/阅读/章节检测）均在 num=0 卡片返回；
+		// num=1..6 为空页。num=0 已带有效 mArg/任务信息时提前结束，避免每章白白多发 6 次请求
+		// （31~44 章课程从 217~308 次降到 31~44 次，扁平预取从分钟级降到秒级）。
+		if num == "0" && (len(jobs) > 0 || ji.NotOpen || ji.Archived || ji.KToken != "" || ji.QnEnc != "" || strings.Contains(r.Body, "mArg")) {
+			break
+		}
 	}
 	return out, info
 }
@@ -1035,7 +1041,28 @@ func (s *Chaoxing) prepareCxChapters(course courseInfo, pending []cxPoint, worke
 					out[idx] = res
 					continue
 				}
-				jobs, ji := s.getJobs(course.CourseID, course.ClazzID, course.CPI, p.ID)
+				// 任务点清单预取也走账号级共享信号量，多课程并行时全账号网络并发仍受 chapterJobs 限制。
+				sem := s.accountJobSemaphore()
+				var jobs []cxJob
+				var ji cxJobInfo
+				for {
+					if s.cancelled() {
+						break
+					}
+					select {
+					case sem <- struct{}{}:
+						jobs, ji = s.getJobs(course.CourseID, course.ClazzID, course.CPI, p.ID)
+						<-sem
+						goto prefetched
+					default:
+						time.Sleep(30 * time.Millisecond)
+					}
+				}
+			prefetched:
+				if s.cancelled() {
+					out[idx] = res
+					continue
+				}
 				res.Jobs, res.Info = jobs, ji
 				switch {
 				case ji.NotOpen:

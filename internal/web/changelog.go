@@ -11,6 +11,14 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-23",
+		Title: "学习通刷课任务点预取提速：首卡片 fetch 与账号共享限流",
+		Items: []string{
+			"章节卡片 num=0 已含该章全部附件（视频/文档/章节检测），有效 mArg 后跳过 num=1..6 空页，大课程预取请求减少约7倍，不再长时间停0%准备阶段",
+			"预取任务点清单纳入账号级共享任务点信号量，同账号多课程刷课/做题总网络并发不超过 chaoxing_jobs",
+		},
+	},
+	{
+		Date:  "2026-12-23",
 		Title: "学习通空章节免刷、章节检测答案纠正与多线程做题主页预览",
 		Items: []string{
 			"识别 catalog_points=0 且无 attachments 的空章节为无需刷课，章节完成统计与 cxPoints 待刷列表统一忽略，修复 IT 专业基本技能训练等高完成度课程永远剩空章节待刷",
