@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without v prefix (e.g. 1.7.1)'
+        description: 'Release version without v prefix (e.g. 1.7.2)'
         required: true
-        default: '1.7.1'
+        default: '1.7.2'
         type: string
       prerelease:
         description: 'Mark the release as prerelease'

@@ -85,6 +85,10 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"cselect-menu",
 		"clearPageAccountOverrides",
 		"return selectedAccount||''",
+		"const activeSlug=selectedAccount||''",
+		"showTaskLogs",
+		"deleteTaskRecord",
+		"task-log-list",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
@@ -116,6 +120,8 @@ func TestTaskQueueCardsAndTabsStyles(t *testing.T) {
 		".task-card.s-cancelled::before",
 		".task-bar>i{",
 		".task-empty{",
+		".task-log-modal{",
+		".task-log-line{",
 		"@media(max-width:640px)",
 	} {
 		if !strings.Contains(html, want) {
