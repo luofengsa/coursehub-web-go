@@ -872,8 +872,18 @@ func (s *Chaoxing) studyEmptypage(course courseInfo, chapterID, title string) St
 	return resSuccess
 }
 
-// processChapter 对齐 chaoxing process_chapter：限速 + 按设置线程数并发处理 job，任一失败即 ERROR。
+// processChapter 对齐 chaoxing process_chapter：单章节处理（独立并发池，供单测/旧调用）。
 func (s *Chaoxing) processChapter(course courseInfo, p cxPoint, speed float64) StudyResult {
+	return s.processChapterWithSem(course, p, speed, make(chan struct{}, s.chapterJobs()))
+}
+
+// processChapterWithSem 使用跨章节共享的任务点信号量 sem，保证一个账号的并发上限
+// 真正等于 chapterJobs，同时允许多个待刷章节一起填满线程槽位（避免每个章节只剩
+// 1~2 个视频时长期只用 1~2 个线程）。
+func (s *Chaoxing) processChapterWithSem(course courseInfo, p cxPoint, speed float64, sem chan struct{}) StudyResult {
+	if sem == nil {
+		sem = make(chan struct{}, s.chapterJobs())
+	}
 	if s.cancelled() {
 		return resForbidden
 	}
@@ -892,7 +902,6 @@ func (s *Chaoxing) processChapter(course courseInfo, p cxPoint, speed float64) S
 	if len(jobs) == 0 {
 		return resSuccess
 	}
-	sem := make(chan struct{}, s.chapterJobs())
 	results := make([]StudyResult, len(jobs))
 	var wg sync.WaitGroup
 	for i, j := range jobs {
@@ -911,6 +920,65 @@ func (s *Chaoxing) processChapter(course courseInfo, p cxPoint, speed float64) S
 		}
 	}
 	return resSuccess
+}
+
+type cxChapterResult struct {
+	Index    int
+	Point    cxPoint
+	Result   StudyResult
+	Attempts int
+}
+
+// runCxChapterPool 用最多 workers 个章节 worker 并发调度待刷章节。
+// 每个 worker 负责一个章节的读取/重试/汇总；章节内部任务点共享传入的 job 信号量，
+// 因而多个章节可以同时填充同一个账号的 chapterJobs 线程槽位。
+func runCxChapterPool(pending []cxPoint, workers, maxTries int, process func(p cxPoint) StudyResult) []cxChapterResult {
+	if len(pending) == 0 {
+		return nil
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(pending) {
+		workers = len(pending)
+	}
+	if maxTries < 1 {
+		maxTries = 1
+	}
+	jobCh := make(chan int)
+	outCh := make(chan cxChapterResult, len(pending))
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobCh {
+				p := pending[idx]
+				res := cxChapterResult{Index: idx, Point: p, Result: resError}
+				for res.Attempts < maxTries {
+					res.Attempts++
+					res.Result = process(p)
+					if res.Result == resSuccess || res.Result == resForbidden {
+						break
+					}
+				}
+				outCh <- res
+			}
+		}()
+	}
+	go func() {
+		for i := range pending {
+			jobCh <- i
+		}
+		close(jobCh)
+		wg.Wait()
+		close(outCh)
+	}()
+	out := make([]cxChapterResult, 0, len(pending))
+	for r := range outCh {
+		out = append(out, r)
+	}
+	return out
 }
 
 // Brush 刷课：遍历课程 → 未完成章节 → 任务点，对齐 chaoxing worker_thread 重试队列。
@@ -939,33 +1007,35 @@ func (s *Chaoxing) Brush(rows []core.CourseRow, cb func(name string, pct float64
 			}
 		}
 		cb(row.Name, 0, fmt.Sprintf("待刷 %d 章节", len(pending)))
-		for i, p := range pending {
-			totalPoints++
-			tries := 0
-			result := resError
-			for tries < maxTries {
-				result = s.processChapter(*info, p, speed)
-				if result == resSuccess {
-					break
-				}
-				tries++
-				if result == resForbidden {
-					cb(row.Name, 0, "章节未开启："+p.Title+"，跳过")
-					break
-				}
-				cb(row.Name, 0, fmt.Sprintf("重试 %s (%d/%d)", p.Title, tries, maxTries))
-			}
-			ok := result == resSuccess
+		if len(pending) == 0 {
+			cb(row.Name, 100, "没有待刷章节")
+			continue
+		}
+		totalPoints += len(pending)
+		infoCopy := *info
+		jobSem := make(chan struct{}, s.chapterJobs())
+		results := runCxChapterPool(pending, s.chapterJobs(), maxTries, func(p cxPoint) StudyResult {
+			return s.processChapterWithSem(infoCopy, p, speed, jobSem)
+		})
+		completed := 0
+		for _, r := range results {
+			completed++
+			ok := r.Result == resSuccess
 			if ok {
 				donePoints++
 			} else {
-				failures = append(failures, fmt.Errorf("%s 章节 %s 未完成", row.Name, p.ID))
+				failures = append(failures, fmt.Errorf("%s 章节 %s 未完成", row.Name, r.Point.ID))
 			}
-			detail := p.Title + " ✓"
+			detail := r.Point.Title + " ✓"
 			if !ok {
-				detail = p.Title + " 未完成"
+				detail = r.Point.Title + " 未完成"
+				if r.Result == resForbidden {
+					detail += "（章节未开启）"
+				} else if r.Attempts > 1 {
+					detail += fmt.Sprintf("（已尝试 %d 次）", r.Attempts)
+				}
 			}
-			cb(row.Name, float64(i+1)*100/float64(cxPctDenom(1, len(pending))), detail)
+			cb(row.Name, float64(completed)*100/float64(cxPctDenom(1, len(pending))), detail)
 		}
 	}
 	cb("完成", 100, fmt.Sprintf("学习通刷课结束 %d/%d 章节", donePoints, totalPoints))
