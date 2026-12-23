@@ -261,7 +261,7 @@ func (m *icveMock) handleZjy(w http.ResponseWriter, r *http.Request, path string
 }
 
 func (m *icveMock) handleAI(w http.ResponseWriter, r *http.Request, path string) {
-	if !icveBearerOK(r, icveTestMain) || r.Header.Get("X-AI-Token") != "Bearer "+icveTestAI {
+	if !icveBearerOK(r, icveTestAI) || r.Header.Get("X-AI-Token") != "Bearer "+icveTestAI {
 		icveReply(w, 200, map[string]interface{}{"code": 401, "msg": "AI 令牌错误"})
 		return
 	}
