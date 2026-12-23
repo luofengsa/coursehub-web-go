@@ -704,61 +704,220 @@ async function doHomework(){
 
 /* ---------- 队列池 ---------- */
 let TASK_SELECTED=new Set();
+let TASK_TAB='all';
+let TASK_LOADING=false;
+const TASK_TABS=[
+  {key:'all',label:'全部'},
+  {key:'running',label:'运行中'},
+  {key:'queued',label:'排队中'},
+  {key:'ended',label:'已结束'},
+  {key:'failed',label:'失败'},
+  {key:'done',label:'已完成'},
+  {key:'cancelled',label:'已取消'},
+];
+const TASK_STATUS_META={
+  running:{label:'运行中',cls:'running'},
+  queued:{label:'排队中',cls:'queued'},
+  done:{label:'已完成',cls:'done'},
+  failed:{label:'失败',cls:'failed'},
+  cancelled:{label:'已取消',cls:'cancelled'},
+};
+const TASK_ACTION_LABEL={brush:'刷课',doHomework:'作业',redoHomework:'重做作业'};
+const TASK_PLATFORM_LABEL={zhs:'智慧树/知到',icve:'智慧职教',chaoxing:'学习通'};
+function taskStatusInfo(status){
+  const s=String(status||'');
+  return TASK_STATUS_META[s]||{label:s||'未知',cls:'unknown'};
+}
+function taskTabMatch(t,tab){
+  const s=t.status;
+  if(tab==='all') return true;
+  if(tab==='ended') return s==='done'||s==='failed'||s==='cancelled';
+  return s===tab;
+}
+function taskStatusRank(t){
+  return ({running:0,queued:1,failed:2,done:3,cancelled:4})[t.status]??5;
+}
+function taskAccountLabel(slug){
+  const s=String(slug||'');
+  if(!s) return '当前账号';
+  const a=(ACCOUNTS||[]).find(x=>x.slug===s);
+  return a&&a.name?a.name:s;
+}
+function taskTimeLabel(ts){
+  if(!ts) return '';
+  const d=new Date(Number(ts));
+  if(isNaN(d.getTime())) return '';
+  const pad=n=>String(n).padStart(2,'0');
+  const now=new Date();
+  const hm=`${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if(d.toDateString()===now.toDateString()) return `今天 ${hm}`;
+  return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${hm}`;
+}
+function taskCardSignature(t){
+  const p=t.payload||{};
+  return [t.status,t.progress,t.name,t.message,t.type,t.action,t.account,p.platform].join('\u0001');
+}
+function taskCardHTML(t){
+  const tid=String(t.id||'');
+  const st=String(t.status||'');
+  const meta=taskStatusInfo(st);
+  const active=st==='queued'||st==='running';
+  const pct=Math.max(0,Math.min(100,Math.round(Number(t.progress)||0)));
+  const payload=t.payload||{};
+  const plat=String(payload.platform||'');
+  const platText=TASK_PLATFORM_LABEL[plat]||plat;
+  const typeKey=String(t.type||t.action||'');
+  const typeText=TASK_ACTION_LABEL[typeKey]||typeKey||'任务';
+  const typeIcon=typeKey==='doHomework'||typeKey==='redoHomework'?'📝':'📚';
+  const fallbackMsg={running:'正在执行任务…',queued:'等待空闲通道调度',done:'任务已完成',failed:'任务执行失败，请查看日志',cancelled:'任务已取消'}[st]||'';
+  const msg=String(t.message||'')||fallbackMsg;
+  const acc=taskAccountLabel(t.account);
+  const when=taskTimeLabel(t.created);
+  const pick=active?`<label class="task-pick" title="勾选后可批量取消"><input type="checkbox" class="tck" aria-label="选择任务" value="${esc(tid)}" ${TASK_SELECTED.has(tid)?'checked':''} onchange="toggleTaskSelected(this.value,this.checked)"></label>`:`<span class="task-pick task-pick-off" aria-hidden="true"></span>`;
+  return `${pick}
+    <div class="task-main">
+      <div class="task-card-head">
+        <div class="task-title-wrap">
+          <div class="task-title" title="${esc(t.name||'')}">${esc(t.name||'未命名任务')}</div>
+          <div class="task-meta">
+            <span class="task-chip" title="任务类型">${typeIcon} ${esc(typeText)}</span>
+            ${platText?`<span class="task-chip" title="平台">🌐 ${esc(platText)}</span>`:''}
+            <span class="task-chip" title="账号：${esc(t.account||'')}">👤 ${esc(acc)}</span>
+            ${when?`<span class="task-chip task-time" title="创建时间">🕒 ${esc(when)}</span>`:''}
+          </div>
+        </div>
+        <span class="task-status s-${meta.cls}"><i></i>${esc(meta.label)}</span>
+      </div>
+      <div class="task-progress">
+        <div class="task-progress-head"><span class="small muted">当前进度</span><b>${pct}%</b></div>
+        <div class="bar task-bar"><i style="width:${pct}%"></i></div>
+      </div>
+      <div class="task-message" title="${esc(msg)}">${esc(msg)}</div>
+      <div class="task-foot">
+        <span class="task-id" title="任务 ID：${esc(tid)}">${esc(tid)}</span>
+        ${active?`<button class="btn sm danger task-cancel-btn" onclick="cancelTask(${js(t.id)})">取消任务</button>`:''}
+      </div>
+    </div>`;
+}
 async function pageTasks(){
   TASK_SELECTED=new Set();
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button><button class="btn sm danger" onclick="cancelSelectedTasks()">取消选中</button><button class="btn sm danger" onclick="clearFinishedTasks()">清除已完成</button></div><div id="tList"></div></div>`;
+  TASK_TAB='all';
+  const tabs=TASK_TABS.map(x=>`<button class="task-tab${x.key===TASK_TAB?' active':''}" role="tab" aria-selected="${x.key===TASK_TAB}" data-ttab="${x.key}" onclick="setTaskTab('${x.key}')"><i class="task-tab-dot"></i><span>${esc(x.label)}</span><span class="task-tab-count" id="taskCount-${x.key}">0</span></button>`).join('');
+  $('content').innerHTML=`<div class="card task-page">
+    <div class="task-head">
+      <div><h3>任务队列</h3><div class="small muted" id="tStats">正在读取队列…</div></div>
+      <div class="task-head-actions">
+        <label class="task-select-all small muted" title="只选择当前分类中可取消的排队/运行任务"><input type="checkbox" id="tAll" onchange="toggleAllTasks(this.checked)"><span>全选</span></label>
+        <button class="btn sm danger" id="taskCancelSel" onclick="cancelSelectedTasks()" disabled>取消选中</button>
+        <button class="btn sm danger" onclick="clearFinishedTasks()">清除已完成</button>
+        <button class="btn sm" onclick="renderTasks()" title="立即刷新">↻ 刷新</button>
+      </div>
+    </div>
+    <div class="task-tabs" id="taskTabs" role="tablist" aria-label="任务分类">${tabs}</div>
+    <div id="tList" class="task-list"></div>
+  </div>`;
   renderTasks();
   if(window._taskTimer) clearInterval(window._taskTimer);
   window._taskTimer=setInterval(()=>{ if(current==='tasks') renderTasks(); },1500);
 }
-async function renderTasks(){
-  const d=await api('/api/tasks'); const rows=d.items||[]; const s=d.stats||{};
-  if(!$('tStats')) return;
-  const cxTasks=Number((d.platform_concurrency||{}).chaoxing||0);
-  const scope=d.concurrency_scope==='per_account'?`账号间不限${cxTasks>1?` · 学习通同账号可并行 ${cxTasks} 门课`:''} · 其他单账号串行`:`并发 ${d.concurrency}`;
-  $('tStats').textContent=`${scope} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
-  if(!rows.length){ TASK_SELECTED.clear(); if($('tList').dataset.empty!=='1'){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; $('tList').dataset.empty='1'; } return; }
-  // 时间倒序（新任务在上面）+ 按 id 稳定复用行，避免乱序跳动。
-  rows.sort((a,b)=>(b.created||0)-(a.created||0) || String(b.id||'').localeCompare(String(a.id||'')));
-  const activeIds=rows.filter(t=>['queued','running'].includes(t.status)).map(t=>String(t.id||''));
-  [...TASK_SELECTED].forEach(id=>{ if(!activeIds.includes(id)) TASK_SELECTED.delete(id); });
-  if($('tList').dataset.empty==='1' || !$('tList').querySelector('table')){
-    $('tList').innerHTML='<table class="taskTable"><thead><tr><th><input type="checkbox" id="tAll" aria-label="全选活跃任务" onchange="toggleAllTasks(this.checked)"></th><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态 / 详情</th><th>操作</th></tr></thead><tbody></tbody></table>';
-    $('tList').dataset.empty='0';
-  }
-  const tb=$('tList').querySelector('tbody');
-  const ids=rows.map(t=>String(t.id||''));
-  [...tb.children].forEach(ch=>{ if(!ids.includes(ch.dataset.tid)) ch.remove(); });
-  rows.forEach((t,i)=>{
-    const tid=String(t.id||'');
-    let tr=tb.querySelector('[data-tid="'+CSS.escape(tid)+'"]');
-    if(!tr){ tr=document.createElement('tr'); tr.dataset.tid=tid; tb.appendChild(tr); }
-    const st=t.status, pct=t.progress||0;
-    const stTag=`<span class="tag ${st==='done'?'ok':st==='failed'?'err':st==='running'?'hi':''}">${esc(st)}</span>`;
-    const active=['queued','running'].includes(st);
-    tr.innerHTML=`<td class="t-pick" data-label="选择"><input type="checkbox" class="tck" aria-label="选择任务" value="${esc(tid)}" ${TASK_SELECTED.has(tid)?'checked':''} ${active?'':'disabled'} onchange="toggleTaskSelected(this.value,this.checked)"></td>
-     <td class="tt-name" title="${esc(t.name||'')}">${esc(t.name||'')}</td>
-     <td data-label="类型"><span class="tag">${esc(t.type||t.action||'-')}</span></td>
-     <td class="muted tt-acc" data-label="账号">${esc(t.account||'当前')}</td>
-     <td class="tt-prog" data-label="进度"><div class="row"><div class="bar" style="flex:1"><i style="width:${pct}%"></i></div><span class="small muted">${pct}%</span></div></td>
-     <td class="tt-detail" data-label="状态">${stTag}<div class="small muted tt-msg" title="${esc(t.message||'')}">${esc(t.message||'')}</div></td>
-     <td class="tt-act" data-label="">${active?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td>`;
-    if(tb.children[i]!==tr) tb.insertBefore(tr,tb.children[i]||null);
+function setTaskTab(tab){
+  if(!TASK_TABS.some(x=>x.key===tab)) return;
+  if(TASK_TAB===tab) return;
+  TASK_TAB=tab;
+  TASK_SELECTED.clear();
+  document.querySelectorAll('#taskTabs .task-tab').forEach(btn=>{
+    const on=btn.dataset.ttab===tab;
+    btn.classList.toggle('active',on);
+    btn.setAttribute('aria-selected',String(on));
   });
-  const all=$('tAll'); if(all) all.checked=activeIds.length>0 && activeIds.every(id=>TASK_SELECTED.has(id));
+  const list=$('tList');
+  if(list){ list.innerHTML=''; list.dataset.state=''; }
+  renderTasks();
 }
-function toggleTaskSelected(id, checked){ if(checked) TASK_SELECTED.add(String(id)); else TASK_SELECTED.delete(String(id)); }
+function updateTaskSelectionUI(){
+  const n=TASK_SELECTED.size;
+  const cancel=$('taskCancelSel');
+  if(cancel){ cancel.disabled=n===0; cancel.textContent=n?`取消选中 (${n})`:'取消选中'; }
+  const boxes=[...document.querySelectorAll('#taskGrid .tck:not(:disabled)')];
+  const all=$('tAll');
+  if(all){
+    all.disabled=boxes.length===0;
+    all.checked=boxes.length>0&&boxes.every(b=>b.checked);
+    all.indeterminate=!all.checked&&boxes.some(b=>b.checked);
+  }
+}
+async function renderTasks(){
+  if(TASK_LOADING) return;
+  TASK_LOADING=true;
+  try{
+    const d=await api('/api/tasks');
+    if(current!=='tasks'||!$('tStats')||!$('tList')) return;
+    if(d&&d.error) return;
+    const rows=(d.items||[]).slice();
+    const counts={all:rows.length,running:0,queued:0,done:0,failed:0,cancelled:0,ended:0};
+    rows.forEach(t=>{
+      if(counts[t.status]!==undefined) counts[t.status]++;
+      if(['done','failed','cancelled'].includes(t.status)) counts.ended++;
+    });
+    TASK_TABS.forEach(x=>{ const el=$('taskCount-'+x.key); if(el) el.textContent=String(counts[x.key]||0); });
+    const s=d.stats||{};
+    const cxTasks=Number((d.platform_concurrency||{}).chaoxing||0);
+    const scope=d.concurrency_scope==='per_account'?`账号间不限${cxTasks>1?` · 学习通同账号可并行 ${cxTasks} 门课`:''} · 其他单账号串行`:`并发 ${d.concurrency}`;
+    $('tStats').textContent=`${scope} · 共 ${rows.length} 个任务 · 每 1.5 秒自动刷新`;
+    rows.sort((a,b)=>taskStatusRank(a)-taskStatusRank(b) || (Number(b.created)||0)-(Number(a.created)||0) || String(b.id||'').localeCompare(String(a.id||'')));
+    const visible=rows.filter(t=>taskTabMatch(t,TASK_TAB));
+    const activeVisible=visible.filter(t=>t.status==='queued'||t.status==='running').map(t=>String(t.id||''));
+    [...TASK_SELECTED].forEach(id=>{ if(!activeVisible.includes(id)) TASK_SELECTED.delete(id); });
+    const list=$('tList');
+    if(!visible.length){
+      const emptyText={all:'还没有任务，去课程或作业页提交一个吧',running:'当前没有正在运行的任务',queued:'当前没有排队中的任务',ended:'还没有已结束的任务',failed:'没有失败的任务',done:'还没有已完成的任务',cancelled:'没有已取消的任务'}[TASK_TAB]||'当前分类暂无任务';
+      list.dataset.state='empty';
+      list.innerHTML=`<div class="task-empty"><div class="task-empty-icon">${TASK_TAB==='failed'?'✅':TASK_TAB==='all'?'📭':'🗂️'}</div><div>${esc(emptyText)}</div><div class="small muted">任务提交或状态变化后会自动显示在这里</div></div>`;
+      updateTaskSelectionUI();
+      return;
+    }
+    if(list.dataset.state!=='cards'||!$('taskGrid')){
+      list.innerHTML='<div class="task-grid" id="taskGrid"></div>';
+      list.dataset.state='cards';
+    }
+    const grid=$('taskGrid');
+    const keep=new Set(visible.map(t=>String(t.id||'')));
+    [...grid.children].forEach(ch=>{ if(!keep.has(ch.dataset.tid)) ch.remove(); });
+    visible.forEach((t,i)=>{
+      const tid=String(t.id||'');
+      let card=grid.querySelector('[data-tid="'+CSS.escape(tid)+'"]');
+      if(!card){ card=document.createElement('article'); card.dataset.tid=tid; card.className='task-card'; grid.appendChild(card); }
+      const sig=taskCardSignature(t);
+      if(card.dataset.sig!==sig){
+        const meta=taskStatusInfo(t.status);
+        card.className='task-card s-'+meta.cls;
+        card.innerHTML=taskCardHTML(t);
+        card.dataset.sig=sig;
+      }
+      if(grid.children[i]!==card) grid.insertBefore(card,grid.children[i]||null);
+      const cb=card.querySelector('.tck'); if(cb) cb.checked=TASK_SELECTED.has(tid);
+    });
+    updateTaskSelectionUI();
+  }finally{ TASK_LOADING=false; }
+}
+function toggleTaskSelected(id, checked){ if(checked) TASK_SELECTED.add(String(id)); else TASK_SELECTED.delete(String(id)); updateTaskSelectionUI(); }
 function toggleAllTasks(checked){
-  document.querySelectorAll('.tck:not(:disabled)').forEach(c=>{ if(checked) TASK_SELECTED.add(String(c.value)); else TASK_SELECTED.delete(String(c.value)); c.checked=checked; });
+  document.querySelectorAll('#taskGrid .tck:not(:disabled)').forEach(c=>{ if(checked) TASK_SELECTED.add(String(c.value)); else TASK_SELECTED.delete(String(c.value)); c.checked=checked; });
+  updateTaskSelectionUI();
 }
-async function cancelTask(id){ TASK_SELECTED.delete(String(id)); await post('/api/tasks/cancel',{id}); toast('已取消'); renderTasks(); }
+async function cancelTask(id){
+  TASK_SELECTED.delete(String(id));
+  const d=await post('/api/tasks/cancel',{id});
+  toast(d.ok?'已取消任务':'取消失败：'+(d.error||d.message||''));
+  renderTasks();
+}
 async function cancelSelectedTasks(){
   const ids=[...TASK_SELECTED];
   if(!ids.length){ toast('请先勾选要取消的任务'); return; }
   let ok=0;
   for(const id of ids){ const d=await post('/api/tasks/cancel',{id}); if(d.ok) ok++; }
   TASK_SELECTED.clear();
-  toast(`已取消 ${ok} 个任务`);
+  toast(ok===ids.length?`已取消 ${ok} 个任务`:`已取消 ${ok}/${ids.length} 个任务`);
   renderTasks();
 }
 async function clearFinishedTasks(){
