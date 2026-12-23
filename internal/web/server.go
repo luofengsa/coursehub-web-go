@@ -75,7 +75,7 @@ type Server struct {
 	VerifyFn     func() []map[string]interface{}
 	LoginStartFn func(platform, slug string) (id, qr string, err error)
 	LoginPollFn  func(platform, id string) map[string]interface{}
-	LoginPwdFn   func(slug, user, pass string) (bool, string)
+	LoginPwdFn   func(platform, slug, user, pass string) (bool, string)
 	SaveTokenFn  func(slug, token string) error
 	// 学习通签到：活动扫描与二维码签到（Wire 注入平台实现）。
 	SigninActivitiesFn func(account, courseID string) ([]platform.CxSigninActivity, []string, error)
@@ -715,7 +715,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = core.M("ok", true)
 		case "/api/login/password":
 			if s.LoginPwdFn != nil {
-				ok, msg := s.LoginPwdFn(core.JStr(d, "slug"), core.JStr(d, "username"), core.JStr(d, "password"))
+				ok, msg := s.LoginPwdFn(core.JStrDef(d, "platform", "chaoxing"),
+					core.JStr(d, "slug"), core.JStr(d, "username"), core.JStr(d, "password"))
 				if ok {
 					s.InvalidateVerify()
 				}

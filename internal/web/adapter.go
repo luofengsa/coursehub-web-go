@@ -290,6 +290,13 @@ func (s *Server) Wire() {
 			}
 			return sess.ID, sess.QR, nil
 		}
+		if plat == "icve" {
+			sess, err := platform.StartIcveQR(slug, stateOf(slug))
+			if err != nil {
+				return "", "", err
+			}
+			return sess.ID, sess.QRText, nil
+		}
 		sess, err := zhsOf(slug).StartQR(slug)
 		if err != nil {
 			return "", "", err
@@ -313,7 +320,10 @@ func (s *Server) Wire() {
 		return nil
 	}
 
-	s.LoginPwdFn = func(slug, user, pass string) (bool, string) {
+	s.LoginPwdFn = func(plat, slug, user, pass string) (bool, string) {
+		if plat == "icve" {
+			return platform.LoginIcvePassword(slug, user, pass, stateOf(slug))
+		}
 		return platform.LoginPassword(slug, user, pass, stateOf(slug))
 	}
 	s.SaveTokenFn = func(slug, token string) error {

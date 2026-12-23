@@ -319,11 +319,8 @@ function openLogin(plat,name,slugArg){
   $('lmTitle').textContent='登录 '+name;
   const slug=slugArg||selectedAccount||'default';
   let body='';
-  if(plat==='zhs'||plat==='icve'){
-    if(plat==='icve') body=`<p class="small muted">智慧职教需从浏览器 F12 控制台执行 <code>localStorage.getItem('token')</code> 取得 token，粘贴到下方。</p>
-      <textarea id="icveTok" placeholder="粘贴 sso token"></textarea>
-      <button class="btn primary" style="margin-top:10px" onclick="doIcveToken()">保存 token</button>`;
-    else body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="zhsTabQr" onclick="zhsTab('qr')">扫码登录</button><button class="btn sm" id="zhsTabSlider" onclick="zhsTab('slider')">滑块验证助手</button></div>
+  if(plat==='zhs'){
+    body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="zhsTabQr" onclick="zhsTab('qr')">扫码登录</button><button class="btn sm" id="zhsTabSlider" onclick="zhsTab('slider')">滑块验证助手</button></div>
       <div id="zhsQrBox"><p class="small muted">用智慧树/知到 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
       <div id="zhsSliderBox" style="display:none">
         <p class="small muted" style="line-height:1.7">刷课/作业提示"滑块验证"时按下面步骤操作：<br>
@@ -335,6 +332,14 @@ function openLogin(plat,name,slugArg){
         <textarea id="zhsCookie" placeholder="粘贴 Cookie（JSON 数组或 k=v;k=v 串）" style="width:100%;min-height:90px"></textarea>
         <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" onclick="importZhsCookie()">导入并验证</button></div>
       </div>`;
+  } else if(plat==='icve'){
+    // 智慧职教：官方二维码 / 账号密码 / token 三种入口
+    body=`<div class="row wrap" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="icveTabQr" onclick="icveTab('qr')">扫码登录</button><button class="btn sm" id="icveTabPwd" onclick="icveTab('pwd')">账号密码</button><button class="btn sm" id="icveTabTok" onclick="icveTab('token')">Token</button></div>
+      <div id="icveQrBox"><p class="small muted">用微信或智慧职教 APP 扫一扫下方二维码，并在手机确认登录</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
+      <div id="icvePwdBox" style="display:none"><input id="icveUser" placeholder="账号（学号/手机号）" style="width:100%;margin-bottom:8px"><input id="icvePass" type="password" placeholder="密码" style="width:100%;margin-bottom:8px"><button class="btn primary" onclick="doIcvePwd()">登录</button><p class="small muted" style="margin-top:8px">若账号触发平台滑块验证，请改用扫码登录。</p></div>
+      <div id="icveTokBox" style="display:none"><p class="small muted">也可从浏览器 F12 执行 <code>localStorage.getItem('token')</code> 取得 token 粘贴到下方。</p>
+        <textarea id="icveTok" placeholder="粘贴 sso token"></textarea>
+        <button class="btn primary" style="margin-top:10px" onclick="doIcveToken()">保存 token</button></div>`;
   } else {
     // 学习通：两种登录 tab
     body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="tabQr" onclick="cxTab('qr')">二维码</button><button class="btn sm" id="tabPwd" onclick="cxTab('pwd')">账号密码</button></div>
@@ -345,6 +350,15 @@ function openLogin(plat,name,slugArg){
   window._loginPlat=plat; window._loginSlug=slug;
   if(plat==='zhs') startQr('zhs');
   else if(plat==='chaoxing') startQr('chaoxing');
+  else if(plat==='icve') startQr('icve');
+}
+function icveTab(t){
+  const boxes={qr:$('icveQrBox'),pwd:$('icvePwdBox'),token:$('icveTokBox')};
+  for(const k in boxes){ if(boxes[k]) boxes[k].style.display=k===t?'':'none'; }
+  const tabs={qr:$('icveTabQr'),pwd:$('icveTabPwd'),token:$('icveTabTok')};
+  for(const k in tabs){ if(tabs[k]) tabs[k].className='btn sm '+(k===t?'primary':''); }
+  if(t==='qr' && !window._qrTimer){ startQr('icve'); }
+  if(t!=='qr' && window._qrTimer){ clearInterval(window._qrTimer); window._qrTimer=null; }
 }
 function zhsTab(t){
   const q=$('zhsQrBox'), s=$('zhsSliderBox'); if(!q||!s) return;
@@ -384,16 +398,35 @@ function setQrMsg(plat,msg){
   const m=$('lmMsg'); if(!m) return;
   m.innerHTML=esc(msg||'')+' '+qrRefreshBtn(plat);
 }
+function qrTextDataURL(text){
+  if(!window.QR||typeof window.QR.encode!=='function') throw new Error('二维码编码库未加载');
+  const qr=window.QR.encode(text,'M');
+  const quiet=4, scale=Math.max(4,Math.floor(240/(qr.size+quiet*2)));
+  const w=(qr.size+quiet*2)*scale;
+  const cv=document.createElement('canvas'); cv.width=w; cv.height=w;
+  const ctx=cv.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,w); ctx.fillStyle='#000';
+  for(let y=0;y<qr.size;y++) for(let x=0;x<qr.size;x++) if(qr.modules[y][x]) ctx.fillRect((x+quiet)*scale,(y+quiet)*scale,scale,scale);
+  return cv.toDataURL('image/png');
+}
+function paintLoginQr(plat,raw,force){
+  const img=$('lmQr'); if(!img||!raw) return;
+  if(!force && img.dataset.qr===String(raw) && img.style.opacity!=='0.35') return;
+  try{
+    if(plat==='icve'){ img.src=qrTextDataURL(String(raw)); }
+    else { img.src='data:image/png;base64,'+raw; }
+    img.dataset.qr=String(raw); img.style.opacity='1';
+  }catch(e){ toast('二维码渲染失败：'+(e.message||e)); }
+}
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
-  if(!d.id){ showQrRetry(plat,'二维码生成失败'); return; }
-  if(d.qr){ const img=$('lmQr'); if(img){ img.src='data:image/png;base64,'+d.qr; img.style.opacity='1'; } }
+  if(!d.id){ showQrRetry(plat,d.error||d.message||'二维码生成失败'); return; }
+  if(d.qr) paintLoginQr(plat,d.qr,true);
   window._loginPlat=plat;
-  setQrMsg(plat,'扫码后请在手机确认（二维码过期可点右侧刷新）');
+  setQrMsg(plat,plat==='icve'?'微信/智慧职教 APP 扫码后请在手机确认（过期可点右侧刷新）':'扫码后请在手机确认（二维码过期可点右侧刷新）');
   if(window._qrTimer) clearInterval(window._qrTimer);
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
-    if(st.qr){ const img=$('lmQr'); if(img && (!img.src||img.style.opacity==='.35')){ img.src='data:image/png;base64,'+st.qr; img.style.opacity='1'; } }
+    if(st.qr) paintLoginQr(plat,st.qr,false);
     if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); setTimeout(async()=>{
         closeLogin();
         // 后端已作废旧的三态缓存；这里立刻重新验证登录账号，避免刷新后仍显示旧状态。
@@ -415,8 +448,20 @@ async function startQr(plat){
 }
 function startCxQr(){ startQr('chaoxing'); }
 async function doCxPwd(){
-  const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
+  const d=await post('/api/login/password',{platform:'chaoxing',slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
   toast(d.message||'');
+  if(d.ok){
+    const slug=window._loginSlug; closeLogin();
+    try{ const v=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
+      PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(v.items||[]); }catch(e){ PLAT_STATUS=[]; }
+    await loadNicknames(); refresh();
+  }
+}
+async function doIcvePwd(){
+  const user=($('icveUser')?.value||'').trim(), pass=$('icvePass')?.value||'';
+  if(!user||!pass){ toast('请输入账号和密码'); return; }
+  const d=await post('/api/login/password',{platform:'icve',slug:window._loginSlug,username:user,password:pass});
+  toast(d.message||(d.ok?'登录成功':'登录失败'));
   if(d.ok){
     const slug=window._loginSlug; closeLogin();
     try{ const v=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
