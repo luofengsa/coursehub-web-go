@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.4.0"
+const appVersion = "1.4.1"
 
 // Server Web 服务。
 type Server struct {
@@ -80,6 +80,7 @@ type Server struct {
 	// 学习通签到：活动扫描与二维码签到（Wire 注入平台实现）。
 	SigninActivitiesFn func(account, courseID string) ([]platform.CxSigninActivity, []string, error)
 	SigninQRFn         func(account string, req platform.CxSignRequest) (platform.CxSignResult, error)
+	CxVerifyFn         func(account string) string // 单账号学习通登录态实时探测（VALID/EXPIRED/NONE）
 }
 
 func NewServer(root string) *Server {
@@ -556,16 +557,39 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			s.log("info", fmt.Sprintf("已清空本地扫码缓存 %d 条", n))
 			out = core.M("ok", true, "count", n)
 		case "/api/sign/qr/offer":
-			req := platform.CxSignRequest{Raw: core.JStr(d, "content"), ActiveID: core.JStr(d, "activeId"),
-				Enc: core.JStr(d, "enc"), Code: core.JStr(d, "code"), CourseID: core.JStr(d, "courseId")}
-			parsed, err := platform.ResolveCxQRContent(req)
-			if err != nil {
-				out = core.M("ok", false, "message", err.Error())
-				break
-			}
-			if parsed.Enc == "" && parsed.Code == "" {
-				out = core.M("ok", false, "message", "二维码缺少 enc/code，无法用于签到")
-				break
+			source := core.JStrDef(d, "source", "camera")
+			cacheID := core.JStr(d, "cacheId")
+			var item core.CachedSignQR
+			if cacheID != "" {
+				it, ok := s.signQRCache.Get(cacheID)
+				if !ok {
+					out = core.M("ok", false, "message", "本地二维码缓存不存在或已删除")
+					break
+				}
+				item = it
+				if source == "camera" {
+					source = "cache"
+				}
+			} else {
+				req := platform.CxSignRequest{Raw: core.JStr(d, "content"), ActiveID: core.JStr(d, "activeId"),
+					Enc: core.JStr(d, "enc"), Code: core.JStr(d, "code"), CourseID: core.JStr(d, "courseId")}
+				parsed, err := platform.ResolveCxQRContent(req)
+				if err != nil {
+					out = core.M("ok", false, "message", err.Error())
+					break
+				}
+				if parsed.Enc == "" && parsed.Code == "" {
+					out = core.M("ok", false, "message", "二维码缺少 enc/code，无法用于签到")
+					break
+				}
+				item, err = s.signQRCache.Put(core.CachedSignQR{
+					ActiveID: parsed.ActiveID, Enc: parsed.Enc, Code: parsed.Code, CourseID: parsed.CourseID,
+					Raw: parsed.Raw, Canonical: parsed.Canonical, Source: source,
+				})
+				if err != nil {
+					out = core.M("ok", false, "message", "保存本地缓存失败："+err.Error())
+					break
+				}
 			}
 			accounts := []string{}
 			for _, raw := range core.JArr(d["accounts"]) {
@@ -573,22 +597,19 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 					accounts = append(accounts, v)
 				}
 			}
-			source := core.JStrDef(d, "source", "camera")
-			item, err := s.signQRCache.Put(core.CachedSignQR{
-				ActiveID: parsed.ActiveID, Enc: parsed.Enc, Code: parsed.Code, CourseID: parsed.CourseID,
-				Raw: parsed.Raw, Canonical: parsed.Canonical, Source: source,
-			})
-			if err != nil {
-				out = core.M("ok", false, "message", "保存本地缓存失败："+err.Error())
+			validAccounts, invalidAccounts := s.filterValidChaoxingAccounts(accounts)
+			if len(validAccounts) == 0 {
+				out = core.M("ok", false, "message", "所选账号没有有效的学习通登录态，请先在平台登录页重新登录", "invalidAccounts", invalidAccounts)
 				break
 			}
-			queued := s.signinQueue.RegisterQR(item, accounts, source)
+			queued := s.signinQueue.RegisterQR(item, validAccounts, source)
 			if queued == 0 {
 				out = core.M("ok", false, "message", "请先勾选至少一个用于自动签到的账号")
 				break
 			}
 			out = core.M("ok", true, "cacheId", item.ID, "activeId", item.ActiveID, "enc", item.Enc,
-				"code", item.Code, "queued", queued, "accounts", normalizeQueueAccounts(accounts), "message", "二维码已写入本地缓存并开始排队")
+				"code", item.Code, "queued", queued, "accounts", validAccounts, "invalidAccounts", invalidAccounts,
+				"message", "二维码已写入本地缓存并开始排队")
 		case "/api/sign/qr":
 			acc := s.resolveAccount(core.JStr(d, "account"))
 			if s.SigninQRFn == nil {
@@ -865,6 +886,51 @@ func (s *Server) verifyAccounts() []map[string]interface{} {
 	s.verifyLast = items
 	s.verifyAt = time.Now()
 	return items
+}
+
+// filterValidChaoxingAccounts 只保留学习通登录态 VALID 的账号。
+// 扫码自动签到前逐个实时探测所选账号，避免过期登录态拖到预签/提交阶段才失败。
+func (s *Server) filterValidChaoxingAccounts(accounts []string) (valid, invalid []string) {
+	accs := normalizeQueueAccounts(accounts)
+	if len(accs) == 0 {
+		accs = normalizeQueueAccounts(s.signinQueue.defaultAccounts())
+	}
+	if len(accs) == 0 {
+		return nil, nil
+	}
+	ok := make([]bool, len(accs))
+	if s.CxVerifyFn != nil {
+		var wg sync.WaitGroup
+		for i, acc := range accs {
+			wg.Add(1)
+			go func(i int, slug string) {
+				defer wg.Done()
+				ok[i] = s.CxVerifyFn(slug) == "VALID"
+			}(i, acc)
+		}
+		wg.Wait()
+	} else if s.VerifyFn != nil {
+		status := map[string]string{}
+		for _, it := range s.verifyAccounts() {
+			status[core.JStr(it, "slug")] = core.JStr(it, "chaoxing")
+		}
+		for i, acc := range accs {
+			ok[i] = status[acc] == "VALID"
+		}
+	} else {
+		// 单元测试/未注入探测函数：保留显式勾选的账号，由提交阶段返回平台真实回执。
+		for i := range accs {
+			ok[i] = true
+		}
+	}
+	for i, acc := range accs {
+		if ok[i] {
+			valid = append(valid, acc)
+		} else {
+			invalid = append(invalid, acc)
+		}
+	}
+	return valid, invalid
 }
 
 // InvalidateVerify 登录态发生变化（扫码/密码/token/导入/删除/切换）后主动作废旧缓存，

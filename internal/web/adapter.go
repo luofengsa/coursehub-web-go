@@ -338,6 +338,9 @@ func (s *Server) Wire() {
 		slug := s.resolveAccount(account)
 		return cxPlain(slug).SubmitQRSign(req)
 	}
+	s.CxVerifyFn = func(account string) string {
+		return cxPlain(s.resolveAccount(account)).VerifyLogin()
+	}
 
 	// 计划任务：dispatcher 把规则 payload 投递到任务队列（对齐 Java Scheduler→TaskQueue）。
 	s.scheduler = module.NewScheduler(filepath.Join(s.webDataDir, "schedules.json"),
