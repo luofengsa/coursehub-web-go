@@ -66,3 +66,40 @@ func TestPreparedCxWorkPreviewAndSkipped(t *testing.T) {
 		t.Fatalf("preview=%v", pay)
 	}
 }
+
+func TestNormalizeCxWorkAnswerMapsOptionTextAndRepairsInvalidLetters(t *testing.T) {
+	single := cxQuestion{Code: "0", Opts: []string{"A 毛泽东思想", "B 总体国家安全观", "C 中国特色社会主义理论", "D 科学发展观"}}
+	for _, tc := range []struct{ raw, want string }{
+		{"总体国家安全观", "B"},
+		{"B 总体国家安全观", "B"},
+		{"B", "B"},
+	} {
+		if got := normalizeCxWorkAnswer(single, tc.raw); got != tc.want {
+			t.Errorf("single raw=%q got=%q want=%q", tc.raw, got, tc.want)
+		}
+	}
+	dhcp := cxQuestion{Code: "0", Opts: []string{"A DHCP", "B DNS", "C HTTP", "D FTP"}}
+	if got := normalizeCxWorkAnswer(dhcp, "DHCP"); got != "A" {
+		t.Fatalf("DHCP option text mapped=%q want A", got)
+	}
+	// 旧逻辑把英文 DHCP 提取成 CDHP；非法字母串应被判为需重新请求 AI，不能直接提交或入题库。
+	if got := normalizeCxWorkAnswer(dhcp, "CDHP"); got != "CDHP" || !cxAnswerNeedsFresh(dhcp, got) {
+		t.Fatalf("invalid letters got=%q fresh=%v", got, cxAnswerNeedsFresh(dhcp, got))
+	}
+	multi := cxQuestion{Code: "1", Opts: []string{"A 苹果", "B 香蕉", "C 石头", "D 西瓜"}}
+	for _, raw := range []string{"苹果，香蕉", "A 苹果、B 香蕉", "A,B", "AB"} {
+		if got := normalizeCxWorkAnswer(multi, raw); got != "AB" {
+			t.Errorf("multi raw=%q got=%q want AB", raw, got)
+		}
+	}
+	judge := cxQuestion{Code: "3", Opts: []string{"对", "错"}}
+	if got := normalizeCxWorkAnswer(judge, "正确"); got != "true" {
+		t.Fatalf("judge true got=%q", got)
+	}
+	if got := normalizeCxWorkAnswer(judge, "错"); got != "false" {
+		t.Fatalf("judge false got=%q", got)
+	}
+	if got := normalizeCxWorkAnswer(judge, "B"); got != "false" || cxAnswerNeedsFresh(judge, got) {
+		t.Fatalf("judge option B got=%q fresh=%v", got, cxAnswerNeedsFresh(judge, got))
+	}
+}

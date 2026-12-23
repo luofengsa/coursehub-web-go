@@ -36,7 +36,7 @@ func (s *Chaoxing) cxPoints(courseID, clazzID, cpi string) ([]cxPoint, error) {
 			continue
 		}
 		id := m[1]
-		finished := chapterFinished(li)
+		finished := chapterFinished(li) || chapterHasNoTasks(li)
 		out = append(out, cxPoint{ID: id, Title: pointTitle(li, id), Finished: finished})
 	}
 	return out, nil

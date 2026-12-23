@@ -182,7 +182,7 @@ function renderProgCardOne(t,multi){
   if(hasWp){
     const qs=wp.questions||[], total=wp.total||qs.length, done=wp.done||0;
     const qPct=total?Math.round(done/total*100):0;
-    const stTag=s=>s==='已答'?'ok':s==='无答案'?'err':'';
+    const stTag=s=>s==='已答'?'ok':s==='无答案'?'err':(s==='待答'||s==='取题中'||s==='答题中')?'warn':'';
     h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px">
       <div class="row spread"><span class="small muted">📝 ${esc(wp.title||'')} · ${esc(wp.phase||'')}</span><span class="small">第 ${done}/${total} 题</span></div>
       <div class="bar" style="margin:6px 0"><i style="width:${qPct}%"></i></div>
@@ -710,9 +710,8 @@ const TASK_TABS=[
   {key:'all',label:'全部'},
   {key:'running',label:'运行中'},
   {key:'queued',label:'排队中'},
-  {key:'ended',label:'已结束'},
-  {key:'failed',label:'失败'},
   {key:'done',label:'已完成'},
+  {key:'failed',label:'失败'},
   {key:'cancelled',label:'已取消'},
 ];
 const TASK_STATUS_META={
@@ -731,11 +730,10 @@ function taskStatusInfo(status){
 function taskTabMatch(t,tab){
   const s=t.status;
   if(tab==='all') return true;
-  if(tab==='ended') return s==='done'||s==='failed'||s==='cancelled';
   return s===tab;
 }
 function taskStatusRank(t){
-  return ({running:0,queued:1,failed:2,done:3,cancelled:4})[t.status]??5;
+  return ({running:0,queued:1,done:2,failed:3,cancelled:4})[t.status]??5;
 }
 function taskAccountLabel(slug){
   const s=String(slug||'');
@@ -854,10 +852,10 @@ async function renderTasks(){
     if(current!=='tasks'||!$('tStats')||!$('tList')) return;
     if(d&&d.error) return;
     const rows=(d.items||[]).slice();
-    const counts={all:rows.length,running:0,queued:0,done:0,failed:0,cancelled:0,ended:0};
+    // 分类互斥：每个任务只归入一个状态桶；全部 = 各状态桶之和（未知状态仅出现在全部）。
+    const counts={all:rows.length,running:0,queued:0,done:0,failed:0,cancelled:0};
     rows.forEach(t=>{
       if(counts[t.status]!==undefined) counts[t.status]++;
-      if(['done','failed','cancelled'].includes(t.status)) counts.ended++;
     });
     TASK_TABS.forEach(x=>{ const el=$('taskCount-'+x.key); if(el) el.textContent=String(counts[x.key]||0); });
     const s=d.stats||{};
@@ -870,7 +868,7 @@ async function renderTasks(){
     [...TASK_SELECTED].forEach(id=>{ if(!activeVisible.includes(id)) TASK_SELECTED.delete(id); });
     const list=$('tList');
     if(!visible.length){
-      const emptyText={all:'还没有任务，去课程或作业页提交一个吧',running:'当前没有正在运行的任务',queued:'当前没有排队中的任务',ended:'还没有已结束的任务',failed:'没有失败的任务',done:'还没有已完成的任务',cancelled:'没有已取消的任务'}[TASK_TAB]||'当前分类暂无任务';
+      const emptyText={all:'还没有任务，去课程或作业页提交一个吧',running:'当前没有正在运行的任务',queued:'当前没有排队中的任务',failed:'没有失败的任务',done:'还没有已完成的任务',cancelled:'没有已取消的任务'}[TASK_TAB]||'当前分类暂无任务';
       list.dataset.state='empty';
       list.innerHTML=`<div class="task-empty"><div class="task-empty-icon">${TASK_TAB==='failed'?'✅':TASK_TAB==='all'?'📭':'🗂️'}</div><div>${esc(emptyText)}</div><div class="small muted">任务提交或状态变化后会自动显示在这里</div></div>`;
       updateTaskSelectionUI();

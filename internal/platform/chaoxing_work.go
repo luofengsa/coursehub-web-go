@@ -228,19 +228,46 @@ func (s *Chaoxing) prepareCxWorkByJob(job cxJob, course courseInfo, ji cxJobInfo
 					}
 				}
 			}
+			// AI 题库旧记录可能存过未归一的选项文本/英文串；若无法归一为该题合法答案，
+			// 删除坏缓存并实时重问一次，避免错误答案一直命中原题导致章节检测永远失败。
+			for _, i := range idx {
+				q := questions[i]
+				if strings.TrimSpace(raw[i]) == "" {
+					continue
+				}
+				if !cxAnswerNeedsFresh(q, normalizeCxWorkAnswer(q, raw[i])) {
+					continue
+				}
+				if s.ai.Bank() != nil {
+					s.ai.Bank().Delete(aiBankKey(q.Title, q.Opts))
+				}
+				fresh := s.ai.answerVerified([]AiQuestion{{Type: q.Code, Title: q.Title, Options: q.Opts}})
+				if len(fresh) > 0 && strings.TrimSpace(fresh[0]) != "" {
+					raw[i] = fresh[0]
+					src[i] = "AI"
+				}
+			}
 		}
+	}
+	normalized := make([]string, len(questions))
+	for i := range questions {
+		norm := normalizeCxWorkAnswer(questions[i], raw[i])
+		if norm != "" && cxAnswerNeedsFresh(questions[i], norm) {
+			norm = "" // 明确无法归一的答案不展示为已答、不写入题库；提交时由兜底规则处理
+		}
+		normalized[i] = norm
 	}
 	if preview != nil {
 		pq := []map[string]interface{}{}
 		filled := 0
 		for i, q := range questions {
 			status := "已答"
-			if strings.TrimSpace(raw[i]) == "" {
+			if strings.TrimSpace(normalized[i]) == "" {
 				status = "无答案"
 			} else {
 				filled++
 			}
-			pq = append(pq, core.M("idx", i+1, "title", q.Title, "answer", raw[i], "status", status))
+			pq = append(pq, core.M("idx", i+1, "title", q.Title, "answer", normalized[i], "status", status))
 		}
 		phase := "已填答案"
 		if filled < len(questions) {
@@ -249,10 +276,6 @@ func (s *Chaoxing) prepareCxWorkByJob(job cxJob, course courseInfo, ji cxJobInfo
 		preview(core.M("title", job.Name, "total", len(questions), "done", filled, "questions", pq, "phase", phase))
 	}
 	ids := []string{}
-	normalized := make([]string, len(questions))
-	for i := range questions {
-		normalized[i] = normalizeWorkAnswer(questions[i].Code, raw[i])
-	}
 	// 刷课章节检测里 AI 现场生成的答案，归一后写回 AI 题库，后续作业/章节检测直接命中，
 	// 不再重复消耗 AI 请求。空答案及兜底猜选不写入，避免污染题库。
 	persistChapterWorkAnswers(s.ai, questions, normalized, src)
@@ -353,6 +376,123 @@ func persistChapterWorkAnswers(ai *AiAnswerClient, questions []cxQuestion, norma
 		}
 		bank.Put(aiBankKey(q.Title, q.Opts), normalized[i])
 	}
+}
+
+var reCxExplicitWorkLetters = regexp.MustCompile(`(?i)^[a-d](?:[\s,，、;；]*[a-d])*$`)
+
+// normalizeCxWorkAnswer 章节检测答案归一：选择题必须映射为选项字母。
+// AI 常返回选项文本、英文术语或带解释的整句，不能像旧逻辑那样直接抽取所有 A-Z 字母
+// （例如 DHCP/BIOS 会被抽成 CDHP/BIOS 导致服务端拒收）。优先识别纯字母答案，
+// 其次按题目选项文本反查字母；判断题支持 对/错、true/false、选项字母。
+func normalizeCxWorkAnswer(q cxQuestion, ans string) string {
+	a := strings.TrimSpace(ans)
+	if a == "" {
+		return ""
+	}
+	switch q.Code {
+	case "0", "1":
+		if reCxExplicitWorkLetters.MatchString(a) {
+			return normalizeWorkAnswer(q.Code, a)
+		}
+		if q.Code == "1" {
+			parts := strings.FieldsFunc(a, func(r rune) bool {
+				switch r {
+				case ',', '，', '\n', '\r', '、', '；', ';':
+					return true
+				}
+				return false
+			})
+			if len(parts) > 1 {
+				letters := ""
+				for _, part := range parts {
+					part = strings.TrimSpace(part)
+					if part == "" {
+						continue
+					}
+					if l := optionLetter(q.Opts, part); l != "" {
+						letters += l
+					}
+				}
+				if letters != "" {
+					return normalizeLetters(letters)
+				}
+			}
+		}
+		if l := optionLetter(q.Opts, a); l != "" {
+			if q.Code == "0" {
+				return l
+			}
+			return normalizeLetters(l)
+		}
+		return normalizeWorkAnswer(q.Code, a)
+	case "3":
+		if n := normalizeWorkAnswer("3", a); n != "" {
+			return n
+		}
+		up := strings.ToUpper(a)
+		if len(up) == 1 && up[0] >= 'A' && up[0] <= 'D' {
+			idx := int(up[0] - 'A')
+			if idx < len(q.Opts) {
+				return normalizeWorkAnswer("3", q.Opts[idx])
+			}
+		}
+		if l := optionLetter(q.Opts, a); l != "" {
+			idx := int(l[0] - 'A')
+			if idx >= 0 && idx < len(q.Opts) {
+				return normalizeWorkAnswer("3", q.Opts[idx])
+			}
+		}
+		return ""
+	default:
+		return normalizeWorkAnswer(q.Code, a)
+	}
+}
+
+func cxChoiceAllowed(opts []string) map[rune]bool {
+	allowed := map[rune]bool{}
+	if len(opts) == 0 {
+		for c := 'A'; c <= 'D'; c++ {
+			allowed[c] = true
+		}
+		return allowed
+	}
+	for i, o := range opts {
+		o = strings.TrimSpace(o)
+		r := []rune(o)
+		if len(r) > 0 && r[0] >= 'A' && r[0] <= 'Z' && (len(r) == 1 || r[1] == ' ' || r[1] == '.' || r[1] == '、' || r[1] == '．') {
+			allowed[r[0]] = true
+		} else if i < 26 {
+			allowed[rune('A'+i)] = true
+		}
+	}
+	return allowed
+}
+
+func cxNormalizedChoiceValid(code, norm string, opts []string) bool {
+	norm = strings.ToUpper(strings.TrimSpace(norm))
+	if norm == "" {
+		return false
+	}
+	allowed := cxChoiceAllowed(opts)
+	if code == "0" && len([]rune(norm)) != 1 {
+		return false
+	}
+	for _, c := range norm {
+		if c < 'A' || c > 'Z' || !allowed[c] {
+			return false
+		}
+	}
+	return true
+}
+
+func cxAnswerNeedsFresh(q cxQuestion, norm string) bool {
+	switch q.Code {
+	case "0", "1":
+		return !cxNormalizedChoiceValid(q.Code, norm, q.Opts)
+	case "3":
+		return norm != "true" && norm != "false"
+	}
+	return false
 }
 
 // chapterWorkQtype 章节检测题型码 → 题库题型码。-1 表示题库无对应类型（简答题），不查题库只走 AI。
