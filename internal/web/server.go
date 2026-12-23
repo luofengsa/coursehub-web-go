@@ -279,10 +279,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			out = core.M("items", accounts)
 		case "/api/accounts/verify":
+			// 显式点击验证必须绕开 30 秒缓存重新探测一次；结果同时写入
+			// Server.verifyLast 与 LoginScanner 叠加缓存，确保验证返回与账号列表一致。
+			items := s.verifyAccountsFresh()
 			if s.loginScanner != nil {
-				s.loginScanner.Refresh()
+				s.loginScanner.Update(items)
 			}
-			items := s.verifyAccounts()
 			// 指定账号时只回该账号的结果，避免刷新某个账号却把别的账号状态一起改写。
 			if acc := q.Get("account"); acc != "" {
 				filtered := []map[string]interface{}{}
@@ -975,6 +977,17 @@ func (s *Server) verifyAccounts() []map[string]interface{} {
 	if time.Since(s.verifyAt) < 30*time.Second && s.verifyLast != nil {
 		return s.verifyLast
 	}
+	return s.collectVerifyLocked()
+}
+
+// verifyAccountsFresh 强制重新探测一次（显式验证按钮使用），忽略 30 秒缓存。
+func (s *Server) verifyAccountsFresh() []map[string]interface{} {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
+	return s.collectVerifyLocked()
+}
+
+func (s *Server) collectVerifyLocked() []map[string]interface{} {
 	items := []map[string]interface{}{}
 	if s.VerifyFn != nil {
 		items = s.VerifyFn()
