@@ -861,7 +861,8 @@ async function renderTasks(){
     });
     TASK_TABS.forEach(x=>{ const el=$('taskCount-'+x.key); if(el) el.textContent=String(counts[x.key]||0); });
     const s=d.stats||{};
-    const scope=d.concurrency_scope==='per_account'?`单账号并发 ${d.concurrency} · 账号间不限`:`并发 ${d.concurrency}`;
+    const cxTasks=Number((d.platform_concurrency||{}).chaoxing||0);
+    const scope=d.concurrency_scope==='per_account'?`账号间不限${cxTasks>1?` · 学习通同账号可并行 ${cxTasks} 门课`:''} · 其他单账号串行`:`并发 ${d.concurrency}`;
     $('tStats').textContent=`${scope} · 共 ${rows.length} 个任务 · 每 1.5 秒自动刷新`;
     rows.sort((a,b)=>taskStatusRank(a)-taskStatusRank(b) || (Number(b.created)||0)-(Number(a.created)||0) || String(b.id||'').localeCompare(String(a.id||'')));
     const visible=rows.filter(t=>taskTabMatch(t,TASK_TAB));

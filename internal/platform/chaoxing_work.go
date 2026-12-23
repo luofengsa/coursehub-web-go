@@ -82,19 +82,67 @@ func parseCxQuestions(page string) (url.Values, []cxQuestion, bool) {
 	return form, questions, noNeed
 }
 
-// submitCxWorkByBank 学习通章节检测完整答题链（对齐 Java WorkAnswerService.answer / 协议 KB·新 8）。
-// 取题：GET /mooc-ans/api/work（api=1, workId 去 work- 前缀, jobid, ktoken, cpi, enc…）
-// → HTML DOM（div.singleQuesId + 字体反混淆）→ 题库/手动/AI 查答案
-// → POST /mooc-ans/work/addStudentWorkNew（原样表单字段 + answer<id> + pyFlag）。
-// 端点被封（403/无权限）时明确报错，不回退"假装完成"，避免误导。
-func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo) bool {
+// PreparedCxWork 已抓题并算好答案的章节检测，等待按课程顺序提交。
+type PreparedCxWork struct {
+	name       string
+	client     *Chaoxing // 抓题/作答时的客户端，提交沿用同一会话
+	status     string    // ready / skipped
+	skipMsg    string
+	postURL    string
+	form       url.Values
+	questions  []cxQuestion
+	normalized []string
+	src        []string
+}
+
+func (p *PreparedCxWork) Skipped() bool { return p != nil && p.status == "skipped" }
+func (p *PreparedCxWork) SkipMessage() string {
+	if p == nil {
+		return ""
+	}
+	return p.skipMsg
+}
+func (p *PreparedCxWork) QuestionCount() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.questions)
+}
+func (p *PreparedCxWork) PreviewPayload() map[string]interface{} {
+	if p == nil || len(p.questions) == 0 {
+		return nil
+	}
+	pq := make([]map[string]interface{}, len(p.questions))
+	filled := 0
+	for i, q := range p.questions {
+		status := "已答"
+		if strings.TrimSpace(p.normalized[i]) == "" {
+			status = "无答案"
+		} else {
+			filled++
+		}
+		src := ""
+		if i < len(p.src) {
+			src = p.src[i]
+		}
+		pq[i] = core.M("idx", i+1, "title", q.Title, "answer", p.normalized[i], "src", src, "status", status)
+	}
+	phase := "已答完，等待提交"
+	if filled < len(p.questions) {
+		phase = fmt.Sprintf("已答 %d/%d，其余无答案，等待提交", filled, len(p.questions))
+	}
+	return core.M("title", p.name, "total", len(p.questions), "done", filled, "questions", pq, "phase", phase)
+}
+
+// prepareCxWorkByJob 章节检测取题与查答案（可并发调用），不提交平台。
+func (s *Chaoxing) prepareCxWorkByJob(job cxJob, course courseInfo, ji cxJobInfo, preview func(map[string]interface{})) (*PreparedCxWork, error) {
 	// 权威参考始终以 jobid 去 work- 前缀作为 workId；workid 仅兜底（两者可能不同）。
 	wid := strings.TrimPrefix(job.JobID, "work-")
 	if wid == "" {
 		wid = strings.TrimPrefix(job.WorkID, "work-")
 	}
 	if wid == "" {
-		return false
+		return nil, fmt.Errorf("章节检测缺少 workId")
 	}
 	knowID := ji.KnowID
 	if knowID == "" {
@@ -116,43 +164,50 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	}
 	if err != nil || !r.OK() {
 		log.Printf("[chaoxing] 章节检测取题失败（api/work HTTP %d）：%s", r.Status, job.Name)
-		return false
+		return nil, fmt.Errorf("章节检测取题失败 HTTP %d", r.Status)
 	}
 	page := r.Body
 	// 服务端拒绝/无题：403 无权限页 / [3004] 门禁 / 教师未创建 → 明确失败，不假装完成。
 	if r.Status == 403 || strings.Contains(page, "没有权限") || strings.Contains(page, "[3004]") ||
 		strings.Contains(page, "温馨提示") {
 		log.Printf("[chaoxing] 章节检测取题被服务端拒绝（403/门禁），当前账号环境无法作答：%s", job.Name)
-		return false
+		return nil, fmt.Errorf("章节检测取题被服务端拒绝（403/门禁）")
 	}
 	form, questions, noNeed := parseCxQuestions(page)
 	if noNeed {
-		return true // 教师未创建/已批阅 = 服务端说无需作答
+		return &PreparedCxWork{name: job.Name, status: "skipped", skipMsg: "章节检测无需作答（教师未创建/已批阅）"}, nil
 	}
 	if os.Getenv("CX_WORK_DEBUG") == "1" {
 		log.Printf("[chaoxing] api/work debug questions=%d hasSingleQuesId=%v hasTiMu=%v hasForm=%v",
 			len(questions), strings.Contains(page, "singleQuesId"), strings.Contains(page, "TiMu"), strings.Contains(page, "<form"))
 	}
 	if len(questions) == 0 {
-		return true // 无题 = 服务端无需作答
+		return &PreparedCxWork{name: job.Name, status: "skipped", skipMsg: "章节检测无题目，无需作答"}, nil
 	}
 	// 取题完成即先推一次初始进度：明确"取题中→共 N 题"，覆盖上一题残留的预览，
 	// 避免界面一直显示旧的"已填答案/第 0/1 题"。
-	if s.preview != nil {
+	if preview != nil {
 		initQ := []map[string]interface{}{}
 		for i, q := range questions {
 			initQ = append(initQ, core.M("idx", i+1, "title", q.Title, "answer", "", "status", "取题中"))
 		}
-		s.preview(core.M("title", job.Name, "total", len(questions), "done", 0, "questions", initQ, "phase", "取题中"))
+		preview(core.M("title", job.Name, "total", len(questions), "done", 0, "questions", initQ, "phase", "取题中"))
 	}
 	// 查答案：题库 → 手动 → AI。
 	raw := make([]string, len(questions))
+	src := make([]string, len(questions)) // 题库 / 手动题库 / AI / 无答案
 	for i, q := range questions {
 		if qt := chapterWorkQtype(q.Code); qt >= 0 {
 			raw[i] = BankQuery(q.Title, qt, "")
+			if raw[i] != "" {
+				src[i] = "题库"
+			}
 		}
 		if raw[i] == "" && s.manual != nil {
 			raw[i] = s.manual.Get(q.Title)
+			if raw[i] != "" {
+				src[i] = "手动题库"
+			}
 		}
 	}
 	if s.ai != nil && s.ai.Available() {
@@ -168,11 +223,14 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 			for k, i := range idx {
 				if k < len(got) {
 					raw[i] = got[k]
+					if strings.TrimSpace(raw[i]) != "" {
+						src[i] = "AI"
+					}
 				}
 			}
 		}
 	}
-	if s.preview != nil {
+	if preview != nil {
 		pq := []map[string]interface{}{}
 		filled := 0
 		for i, q := range questions {
@@ -188,11 +246,18 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 		if filled < len(questions) {
 			phase = fmt.Sprintf("已填 %d/%d，其余无答案", filled, len(questions))
 		}
-		s.preview(core.M("title", job.Name, "total", len(questions), "done", filled, "questions", pq, "phase", phase))
+		preview(core.M("title", job.Name, "total", len(questions), "done", filled, "questions", pq, "phase", phase))
 	}
 	ids := []string{}
+	normalized := make([]string, len(questions))
+	for i := range questions {
+		normalized[i] = normalizeWorkAnswer(questions[i].Code, raw[i])
+	}
+	// 刷课章节检测里 AI 现场生成的答案，归一后写回 AI 题库，后续作业/章节检测直接命中，
+	// 不再重复消耗 AI 请求。空答案及兜底猜选不写入，避免污染题库。
+	persistChapterWorkAnswers(s.ai, questions, normalized, src)
 	for i, q := range questions {
-		ans := chapterWorkFallback(q.Code, normalizeWorkAnswer(q.Code, raw[i]))
+		ans := chapterWorkFallback(q.Code, normalized[i])
 		form.Set("answer"+q.ID, ans)
 		form.Set("answertype"+q.ID, q.Code)
 		ids = append(ids, q.ID)
@@ -221,18 +286,73 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 		sep = "&"
 	}
 	postURL := action + sep + "ua=pc&formType=post&saveStatus=1&version=1"
-	resp, err := s.http.PostForm(postURL, form.Encode(),
+	return &PreparedCxWork{name: job.Name, client: s, status: "ready", postURL: postURL, form: form,
+		questions: questions, normalized: normalized, src: src}, nil
+}
+
+// SubmitCxWork 提交已准备好的章节检测（按课程顺序逐份调用）。
+func (s *Chaoxing) SubmitCxWork(prep *PreparedCxWork) (string, error) {
+	if prep == nil {
+		return "failed", fmt.Errorf("章节检测准备结果为空")
+	}
+	if prep.status == "skipped" {
+		return "skipped", nil
+	}
+	client := s
+	if prep.client != nil {
+		client = prep.client
+	}
+	resp, err := client.http.PostForm(prep.postURL, prep.form.Encode(),
 		map[string]string{"X-Requested-With": "XMLHttpRequest", "Origin": "https://mooc1.chaoxing.com", "Referer": "https://mooc1.chaoxing.com/"})
 	if os.Getenv("CX_WORK_DEBUG") == "1" {
-		log.Printf("[chaoxing] work submit debug status=%d body=%s url=%s", resp.Status, shortStr(resp.Body, 200), postURL)
-		log.Printf("[chaoxing] work submit form=%s", shortStr(form.Encode(), 800))
+		log.Printf("[chaoxing] work submit debug status=%d body=%s url=%s", resp.Status, shortStr(resp.Body, 200), prep.postURL)
+		log.Printf("[chaoxing] work submit form=%s", shortStr(prep.form.Encode(), 800))
 	}
 	if err != nil || !resp.OK() {
+		return "failed", fmt.Errorf("章节检测提交失败 HTTP %d", resp.Status)
+	}
+	ok := core.JBool(core.JObj(core.Parse(resp.Body))["status"]) ||
+		strings.Contains(resp.Body, `"status":true`) || strings.Contains(resp.Body, `"status":1`)
+	if !ok {
+		return "failed", fmt.Errorf("章节检测提交未被接受：%s", shortStr(resp.Body, 100))
+	}
+	return "submitted", nil
+}
+
+// submitCxWorkByBank 兼容旧调用：准备并提交一道章节检测。
+func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo) bool {
+	prep, err := s.prepareCxWorkByJob(job, course, ji, s.preview)
+	if err != nil {
 		return false
 	}
-	return core.JBool(core.JObj(core.Parse(resp.Body))["status"]) ||
-		strings.Contains(resp.Body, `"status":true`) || strings.Contains(resp.Body, `"status":1`)
+	if prep.Skipped() {
+		return true
+	}
+	res, err := s.SubmitCxWork(prep)
+	return err == nil && res == "submitted"
+}
 
+// PrepareCxWork 从作业项 Extra 构造章节检测并抓题算答案（供多线程作业队列并发准备）。
+func (s *Chaoxing) PrepareCxWork(hw core.HomeworkItem, preview func(map[string]interface{})) (*PreparedCxWork, error) {
+	e := hw.Extra
+	job := cxJob{Type: "workid", JobID: e["jobid"], WorkID: e["workId"], WorkEnc: e["enc"], Name: hw.Name}
+	course := courseInfo{CourseID: e["courseId"], ClazzID: e["clazzId"], CPI: e["cpi"]}
+	ji := cxJobInfo{KnowID: e["knowledgeid"], KToken: e["ktoken"]}
+	return s.prepareCxWorkByJob(job, course, ji, preview)
+}
+
+// persistChapterWorkAnswers 把章节检测中来源为 AI 且归一后非空的答案写入 AI 题库。
+func persistChapterWorkAnswers(ai *AiAnswerClient, questions []cxQuestion, normalized, src []string) {
+	if ai == nil || ai.Bank() == nil {
+		return
+	}
+	bank := ai.Bank()
+	for i, q := range questions {
+		if i >= len(normalized) || i >= len(src) || src[i] != "AI" || strings.TrimSpace(normalized[i]) == "" {
+			continue
+		}
+		bank.Put(aiBankKey(q.Title, q.Opts), normalized[i])
+	}
 }
 
 // chapterWorkQtype 章节检测题型码 → 题库题型码。-1 表示题库无对应类型（简答题），不查题库只走 AI。

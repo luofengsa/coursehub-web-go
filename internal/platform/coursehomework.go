@@ -98,34 +98,66 @@ func parseHwQuestions(page string) []hwQ {
 
 var reLeadMeta = regexp.MustCompile(`(?s)^\s*\d+[\.、]\s*(?:[（(][^)）]*[)）])?\s*`)
 
-// DoCourseHomework 做一份课程「作业」标签页作业（hw.Extra["url"] = /mooc-ans/mooc2/work/task?...）。
+// PreparedCourseHomework 已抓题并算出答案的课程作业，等待按课程顺序提交。
+type PreparedCourseHomework struct {
+	hw      core.HomeworkItem
+	client  *Chaoxing // 抓题时的客户端（保留本次应答可能写入的会话 Cookie，提交沿用同一会话）
+	status  string    // ready / skipped
+	skipMsg string
+	hwURL   string
+	postURL string
+	form    url.Values
+	qs      []hwQ
+	raw     []string
+	src     []string
+}
+
+func (p *PreparedCourseHomework) Skipped() bool { return p != nil && p.status == "skipped" }
+func (p *PreparedCourseHomework) SkipMessage() string {
+	if p == nil {
+		return ""
+	}
+	return p.skipMsg
+}
+func (p *PreparedCourseHomework) QuestionCount() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.qs)
+}
+func (p *PreparedCourseHomework) PreviewPayload() map[string]interface{} {
+	if p == nil || len(p.qs) == 0 {
+		return nil
+	}
+	pq := make([]map[string]interface{}, len(p.qs))
+	for i, q := range p.qs {
+		pq[i] = core.M("idx", i+1, "title", q.title, "answer", p.raw[i], "src", p.src[i], "status", "已答")
+	}
+	return core.M("title", p.hw.Name, "total", len(p.qs), "done", len(p.qs), "phase", "已答完，等待提交", "questions", pq)
+}
+
+// PrepareCourseHomework 抓取一份课程作业页面并查答案（可并发调用），不提交平台。
+// hw.Extra["url"] = /mooc-ans/mooc2/work/task?...；preview 可为 nil（后台抓题时不覆盖任务预览）。
 // 完整链路（协议 35/42 号，真实回执验证）：
 //  1. GET 答题页 → 解析题目 DOM + 16 隐藏域 + #submitForm action
 //  2. 题库/手动/AI 查答案，选择题归一为选项字母
-//  3. submit=true 时先 GET /work/validate，status==3 才可提交
-//  4. POST <form action>&ua=pc&formType=post&saveStatus=1&version=1（暂存再加 pyFlag=1）
-func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(string, float64, string)) (string, error) {
+//  3. 保存完整表单，由 SubmitCourseHomework 按顺序提交
+func (s *Chaoxing) PrepareCourseHomework(hw core.HomeworkItem, preview func(map[string]interface{})) (*PreparedCourseHomework, error) {
 	hwURL := hw.Extra["url"]
 	if hwURL == "" {
-		return "failed", fmt.Errorf("作业缺少 URL")
+		return nil, fmt.Errorf("作业缺少 URL")
 	}
 	r, err := s.http.Get(hwURL, nil)
 	if err != nil || !r.OK() {
-		return "failed", fmt.Errorf("打开作业失败 HTTP %d", r.Status)
+		return nil, fmt.Errorf("打开作业失败 HTTP %d", r.Status)
 	}
 	html := r.Body
 	if strings.Contains(html, "已批阅") && !strings.Contains(html, "answertype") {
-		return "skipped", nil
+		return &PreparedCourseHomework{hw: hw, status: "skipped", skipMsg: "作业已批阅，跳过"}, nil
 	}
 	qs := parseHwQuestions(html)
 	if len(qs) == 0 {
-		if cb != nil {
-			cb(hw.Name, 100, "无题目（可能已提交/截止）")
-		}
-		return "skipped", nil
-	}
-	if cb != nil {
-		cb(hw.Name, 10, fmt.Sprintf("作业共 %d 题", len(qs)))
+		return &PreparedCourseHomework{hw: hw, status: "skipped", skipMsg: "无题目（可能已提交/截止）"}, nil
 	}
 	s.emit("homework", "info", fmt.Sprintf("开始做作业：%s（共 %d 题）", hw.Name, len(qs)))
 
@@ -199,7 +231,7 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		}
 		s.emit("homework", lv, fmt.Sprintf("%s 第%d/%d题[%s] 来源=%s 答案=%s（%s）", hw.Name, i+1, len(qs), qs[i].code, src[i], raw[i], title))
 		// 逐题进度：查完一题立即更新 workPreview（前端实时显示第几题/来源/答案）。
-		if s.preview != nil {
+		if preview != nil {
 			pq := make([]map[string]interface{}, len(qs))
 			for j, q := range qs {
 				st := "待答"
@@ -211,10 +243,10 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 				}
 				pq[j] = core.M("idx", j+1, "title", q.title, "answer", raw[j], "src", src[j], "status", st)
 			}
-			s.preview(core.M("title", hw.Name, "total", len(qs), "done", i+1, "phase", "查答案中", "questions", pq))
+			preview(core.M("title", hw.Name, "total", len(qs), "done", i+1, "phase", "查答案中", "questions", pq))
 		}
 	}
-	if s.preview != nil {
+	if preview != nil {
 		pq := make([]map[string]interface{}, len(qs))
 		for i, q := range qs {
 			st := "已答"
@@ -223,24 +255,7 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 			}
 			pq[i] = core.M("idx", i+1, "title", q.title, "answer", raw[i], "src", src[i], "status", st)
 		}
-		s.preview(core.M("title", hw.Name, "total", len(qs), "done", len(qs), "phase", "已填答案", "questions", pq))
-	}
-
-	// 提交前风控校验：status==3 才可直接提交；2 需验证码（程序侧停手）。
-	if submit {
-		courseID, classID, cpi := hw.Extra["courseId"], hw.Extra["clazzId"], hw.Extra["cpi"]
-		vr, ve := s.http.Get("https://mooc1.chaoxing.com/mooc-ans/work/validate?courseId="+url.QueryEscape(courseID)+
-			"&classId="+url.QueryEscape(classID)+"&cpi="+url.QueryEscape(cpi), nil)
-		if ve != nil || !vr.OK() {
-			return "failed", fmt.Errorf("提交前校验失败 HTTP %d", vr.Status)
-		}
-		status := core.JNum(core.JObj(core.Parse(vr.Body)), "status", -1)
-		if status == 2 {
-			return "failed", fmt.Errorf("需要验证码，请在浏览器完成验证后重试")
-		}
-		if status != 3 {
-			return "failed", fmt.Errorf("提交前校验未通过：status=%d", status)
-		}
+		preview(core.M("title", hw.Name, "total", len(qs), "done", len(qs), "phase", "已答完，等待提交", "questions", pq))
 	}
 
 	// 组装 body：#submitForm 全部具名 hidden（含 enc_work/totalQuestionNum 等）+ 逐题答案。
@@ -259,11 +274,6 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		ids = append(ids, q.id)
 	}
 	form.Set("answerwqbid", strings.Join(ids, ",")+",")
-	if submit {
-		form.Set("pyFlag", "")
-	} else {
-		form.Set("pyFlag", "1")
-	}
 
 	// form action（已含 token/totalQuestionNum/_classId/courseid），补提交固定 query。
 	action := ""
@@ -282,22 +292,66 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		sep = "&"
 	}
 	postURL := action + sep + "ua=pc&formType=post&saveStatus=1&version=1"
-	resp, err := s.http.PostForm(postURL, form.Encode(), map[string]string{
+	return &PreparedCourseHomework{hw: hw, client: s, status: "ready", hwURL: hwURL, postURL: postURL, form: form, qs: qs, raw: raw, src: src}, nil
+}
+
+// SubmitCourseHomework 提交已准备好的课程作业（主流程按课程顺序逐份调用，便于控制节奏）。
+func (s *Chaoxing) SubmitCourseHomework(prep *PreparedCourseHomework, submit bool, cb func(string, float64, string)) (string, error) {
+	if prep == nil {
+		return "failed", fmt.Errorf("作业准备结果为空")
+	}
+	hw := prep.hw
+	client := s
+	if prep.client != nil {
+		client = prep.client
+	}
+	if prep.status == "skipped" {
+		if prep.skipMsg != "" && cb != nil {
+			cb(hw.Name, 100, prep.skipMsg)
+		}
+		return "skipped", nil
+	}
+	// 提交前风控校验：status==3 才可直接提交；2 需验证码（程序侧停手）。
+	if submit {
+		courseID, classID, cpi := hw.Extra["courseId"], hw.Extra["clazzId"], hw.Extra["cpi"]
+		vr, ve := client.http.Get("https://mooc1.chaoxing.com/mooc-ans/work/validate?courseId="+url.QueryEscape(courseID)+
+			"&classId="+url.QueryEscape(classID)+"&cpi="+url.QueryEscape(cpi), nil)
+		if ve != nil || !vr.OK() {
+			return "failed", fmt.Errorf("提交前校验失败 HTTP %d", vr.Status)
+		}
+		status := core.JNum(core.JObj(core.Parse(vr.Body)), "status", -1)
+		if status == 2 {
+			return "failed", fmt.Errorf("需要验证码，请在浏览器完成验证后重试")
+		}
+		if status != 3 {
+			return "failed", fmt.Errorf("提交前校验未通过：status=%d", status)
+		}
+	}
+	form := url.Values{}
+	for k, vals := range prep.form {
+		form[k] = append([]string(nil), vals...)
+	}
+	if submit {
+		form.Set("pyFlag", "")
+	} else {
+		form.Set("pyFlag", "1")
+	}
+	resp, err := client.http.PostForm(prep.postURL, form.Encode(), map[string]string{
 		"X-Requested-With": "XMLHttpRequest",
 		"Origin":           "https://mooc1.chaoxing.com",
-		"Referer":          hwURL,
+		"Referer":          prep.hwURL,
 	})
 	if err != nil || !resp.OK() {
-		s.emit("homework", "err", fmt.Sprintf("%s 提交失败：HTTP %d", hw.Name, resp.Status))
+		client.emit("homework", "err", fmt.Sprintf("%s 提交失败：HTTP %d", hw.Name, resp.Status))
 		return "failed", fmt.Errorf("提交失败 HTTP %d", resp.Status)
 	}
 	ok := core.JBool(core.JObj(core.Parse(resp.Body))["status"])
 	if ok && submit {
-		s.emit("homework", "ok", fmt.Sprintf("%s 已提交成功", hw.Name))
+		client.emit("homework", "ok", fmt.Sprintf("%s 已提交成功", hw.Name))
 	} else if ok {
-		s.emit("homework", "ok", fmt.Sprintf("%s 已暂存", hw.Name))
+		client.emit("homework", "ok", fmt.Sprintf("%s 已暂存", hw.Name))
 	} else {
-		s.emit("homework", "err", fmt.Sprintf("%s 提交未被接受：%s", hw.Name, shortStr(resp.Body, 100)))
+		client.emit("homework", "err", fmt.Sprintf("%s 提交未被接受：%s", hw.Name, shortStr(resp.Body, 100)))
 	}
 	if cb != nil {
 		cb(hw.Name, 100, fmt.Sprintf("作业%s", statusWord2(ok && submit)))
@@ -309,6 +363,15 @@ func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(s
 		return "saved", nil
 	}
 	return "failed", fmt.Errorf("提交未被接受：%s", shortStr(resp.Body, 100))
+}
+
+// DoCourseHomework 兼容旧调用：准备并提交一份课程作业。
+func (s *Chaoxing) DoCourseHomework(hw core.HomeworkItem, submit bool, cb func(string, float64, string)) (string, error) {
+	prep, err := s.PrepareCourseHomework(hw, s.preview)
+	if err != nil {
+		return "failed", err
+	}
+	return s.SubmitCourseHomework(prep, submit, cb)
 }
 
 // optionLetter 把选项文本反查为字母（选项形如 "A 感知智能选择"）。
