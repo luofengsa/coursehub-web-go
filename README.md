@@ -91,9 +91,9 @@ node --check internal/web/web/app.js
 
 ## 版本与发布
 
-当前版本 `v1.6.1`（见 `internal/web/server.go` 的 `appVersion`）。
+当前版本 `v1.6.2`（见 `internal/web/server.go` 的 `appVersion`）。
 
-- 推送 `v*` 格式的 Git 标签（如 `v1.6.1`）会触发 GitHub Actions 自动测试、构建 Windows/Linux x64 单文件程序并创建 GitHub Release。
+- 推送 `v*` 格式的 Git 标签（如 `v1.6.2`）会触发 GitHub Actions 自动测试、构建 Windows/Linux x64 单文件程序并创建 GitHub Release。
 - 也可以在 GitHub Actions 页面手动运行 **CI & Release** 工作流，填写 `version`（不带 `v` 前缀）和是否预发布。
 - 发布资产包含两个平台的可执行文件与 `SHA256SUMS.txt`；发布说明来自 `.github/release-notes.md`。
 
