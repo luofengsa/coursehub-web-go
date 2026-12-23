@@ -41,6 +41,10 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"useCachedSignQR",
 		"/api/sign/qr/cache",
 		"previewSignQR('image')",
+		"截图文件夹自动签到（持续监听）",
+		"startSigninWatch",
+		"/api/sign/watch/status",
+		"sigWatchEvents",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

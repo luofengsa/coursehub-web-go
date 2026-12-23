@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.2.1"
+const appVersion = "1.3.0"
 
 // Server Web 服务。
 type Server struct {
@@ -61,6 +61,7 @@ type Server struct {
 	cacheStore     *module.CacheStore
 	captchaStore   *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
 	signQRCache    *core.SignQRCache  // 本地扫码结果缓存（二维码 enc/code，可供其他账号复用）
+	signinWatcher  *SigninWatcher     // 截图文件夹监听 + 自动多账号模拟扫码队列
 	loginScanner   *module.LoginScanner
 	zhsProxy       *ZhsProxy          // 智慧树播放页/验证码反向代理（iframe 内嵌）
 	captchaBrowser *CaptchaBrowserMgr // 验证码浏览器中枢（只显示验证码弹窗，用户点选后回放）
@@ -96,6 +97,7 @@ func NewServer(root string) *Server {
 	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
 	s.captchaStore = core.NewCaptchaStore(root)
 	s.signQRCache = core.NewSignQRCache(root)
+	s.signinWatcher = NewSigninWatcher(s)
 	s.zhsProxy = NewZhsProxy(s)
 	s.captchaBrowser = NewCaptchaBrowserMgr(s)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
@@ -369,6 +371,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/sign/qr/cache":
 			items := s.signQRCache.List(clampLimit(q.Get("limit"), 50))
 			out = core.M("ok", true, "items", items, "count", len(items))
+		case "/api/sign/watch/status":
+			out = s.signinWatcher.Status()
 		case "/api/tasks":
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
 				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
@@ -551,6 +555,33 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			n := s.signQRCache.Clear()
 			s.log("info", fmt.Sprintf("已清空本地扫码缓存 %d 条", n))
 			out = core.M("ok", true, "count", n)
+		case "/api/sign/watch/start":
+			dir := core.JStr(d, "dir")
+			accounts := []string{}
+			for _, raw := range core.JArr(d["accounts"]) {
+				if v := strings.TrimSpace(str(raw)); v != "" {
+					accounts = append(accounts, v)
+				}
+			}
+			if err := s.signinWatcher.Start(dir, accounts); err != nil {
+				out = core.M("ok", false, "message", err.Error())
+			} else {
+				st := s.signinWatcher.Status()
+				_ = s.config.Set("signin", "watch_enabled", "true")
+				if v, ok := st["dir"].(string); ok {
+					_ = s.config.Set("signin", "watch_dir", v)
+				}
+				if v, ok := st["accounts"].([]string); ok {
+					_ = s.config.Set("signin", "watch_accounts", strings.Join(v, ","))
+				}
+				s.log("info", "签到截图监听已启动")
+				out = st
+			}
+		case "/api/sign/watch/stop":
+			s.signinWatcher.Stop()
+			_ = s.config.Set("signin", "watch_enabled", "false")
+			s.log("info", "签到截图监听已停止")
+			out = s.signinWatcher.Status()
 		case "/api/sign/qr":
 			acc := s.resolveAccount(core.JStr(d, "account"))
 			if s.SigninQRFn == nil {
