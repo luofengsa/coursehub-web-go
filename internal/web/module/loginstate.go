@@ -57,8 +57,17 @@ func (s *LoginScanner) refresh() {
 		return
 	}
 	rows := s.verify()
+	s.Update(rows)
+}
+
+// Update 用已探测到的一批三态结果更新叠加缓存，不重新发起平台请求。
+// 显式验证接口与后台扫描共用它，保证 /api/accounts 与验证结果来自同一份快照。
+func (s *LoginScanner) Update(rows []map[string]interface{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cache == nil {
+		s.cache = map[string]map[string]interface{}{}
+	}
 	for _, row := range rows {
 		slug := str(row, "slug")
 		if slug == "" {
@@ -106,7 +115,7 @@ func (s *LoginScanner) Overlay(accounts []map[string]interface{}) []map[string]i
 // Nickname 读取 profiles/<slug>/state/chaoxing_nickname.txt。
 func (s *LoginScanner) Nickname(slug string) string {
 	if slug == "" {
-		slug = "default"
+		return ""
 	}
 	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
 		return ""
@@ -122,7 +131,7 @@ func (s *LoginScanner) Nickname(slug string) string {
 // CASLOGC 是 URL 编码的 JSON，realName 字段即账号显示名（无需额外网络请求）。
 func (s *LoginScanner) ZhsNickname(slug string) string {
 	if slug == "" {
-		slug = "default"
+		return ""
 	}
 	if slug == "." || slug == ".." || filepath.Base(slug) != slug {
 		return ""

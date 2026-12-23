@@ -44,7 +44,7 @@ func (s *Chaoxing) ScanTaskPointHomework() []core.HomeworkItem {
 		if err != nil {
 			continue
 		}
-		for _, li := range reLiBlock.FindAllString(r.Body, -1) {
+		for _, li := range chapterItems(r.Body) {
 			if !reCurID.MatchString(li) || !strings.Contains(li, "knowledgeJobCount") {
 				continue
 			}
@@ -56,22 +56,25 @@ func (s *Chaoxing) ScanTaskPointHomework() []core.HomeworkItem {
 				continue
 			}
 			title := pointTitle(li, knowID)
-			cr, err := s.http.Get(cardsPageURL(info.ClazzID, info.CourseID, knowID, info.CPI, "0"), nil)
-			if err != nil {
-				continue
-			}
-			for _, hw := range pendingWorkItems(cr.Body) {
-				out = append(out, core.HomeworkItem{
-					Platform: "chaoxing", Course: row.Name, Name: title + " · " + hw.Title,
-					State: "待完成", Key: "cx:" + info.CourseID + ":" + knowID + ":" + hw.Title,
-					Category:    "taskpoint",
-					CourseIndex: ci + 1,
-					Extra: map[string]string{
-						"courseId": info.CourseID, "clazzId": info.ClazzID, "cpi": info.CPI,
-						"knowledgeid": knowID, "workId": hw.WorkID, "jobid": hw.JobID, "enc": hw.Enc,
-						"ktoken": hw.KToken,
-					},
-				})
+			// 任务点可能分散在同一章节的多个 cards 分页里，逐页扫描直到无 mArg。
+			for _, num := range []string{"0", "1", "2", "3", "4", "5", "6"} {
+				cr, err := s.http.Get(cardsPageURL(info.ClazzID, info.CourseID, knowID, info.CPI, num), nil)
+				if err != nil || len(extractMArg(cr.Body)) == 0 {
+					break
+				}
+				for _, hw := range pendingWorkItems(cr.Body) {
+					out = append(out, core.HomeworkItem{
+						Platform: "chaoxing", Course: row.Name, Name: title + " · " + hw.Title,
+						State: "待完成", Key: "cx:" + info.CourseID + ":" + knowID + ":" + hw.Title,
+						Category:    "taskpoint",
+						CourseIndex: ci + 1,
+						Extra: map[string]string{
+							"courseId": info.CourseID, "clazzId": info.ClazzID, "cpi": info.CPI,
+							"knowledgeid": knowID, "workId": hw.WorkID, "jobid": hw.JobID, "enc": hw.Enc,
+							"ktoken": hw.KToken,
+						},
+					})
+				}
 			}
 		}
 	}

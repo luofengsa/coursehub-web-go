@@ -7,6 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" id="themeColor" content="#0b1220">
 <title>CourseHub Web · 刷课中枢</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261223">
 <style>
 :root{
   --bg:#f5f6f8; --surface:#fff; --text:#1a1d21; --sub:#6b7280; --stroke:#e5e7eb;
@@ -700,6 +701,241 @@ tr:last-child td{border-bottom:0}
 @media(hover:none){
   .task-card:hover,.btn.primary:hover{transform:none}
 }
+
+/* ==========================================================================
+   表单控件精修：输入框 / 下拉框 / 按钮
+   更大的点击区域、统一圆角与层级、明显的悬停/聚焦反馈、可辨识的下拉箭头
+   ========================================================================== */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea{
+  font-family:inherit;font-size:14px;line-height:1.45;color:var(--text);
+  background:var(--surface);border:1.5px solid var(--stroke);border-radius:12px;
+  min-height:42px;padding:9px 13px;
+  box-shadow:0 1px 2px rgba(15,23,42,.04),inset 0 1px 0 rgba(255,255,255,.55);
+  transition:border-color .16s ease,box-shadow .16s ease,background .16s ease,transform .12s ease;
+}
+html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+html[data-theme="dark"] select,html[data-theme="dark"] textarea{
+  box-shadow:0 1px 2px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.04);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,select:hover,textarea:hover{
+  border-color:color-mix(in srgb,var(--hi) 38%,var(--stroke-strong));
+  background:color-mix(in srgb,var(--surface) 92%,var(--surface-2));
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,select:focus,textarea:focus{
+  outline:none;border-color:var(--hi);background:var(--surface);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 16%,transparent),0 2px 8px rgba(15,23,42,.06);
+}
+input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--sub) 78%,transparent)}
+select{
+  -webkit-appearance:none!important;-moz-appearance:none!important;appearance:none!important;
+  padding-right:40px!important;cursor:pointer;font-weight:580;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")!important;
+  background-repeat:no-repeat!important;background-position:right 13px center!important;background-size:14px 14px!important;
+}
+html[data-theme="dark"] select{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")!important;
+}
+select:hover{border-color:var(--hi);box-shadow:0 0 0 3px color-mix(in srgb,var(--hi) 10%,transparent)}
+select option{background:var(--surface);color:var(--text);padding:8px 10px;font-size:14px}
+select option:checked{background:color-mix(in srgb,var(--hi) 16%,var(--surface));color:var(--hi);font-weight:700}
+select:disabled{opacity:.55;cursor:not-allowed}
+textarea{min-height:108px;padding:11px 13px;resize:vertical}
+input[type="file"]{padding:6px 10px}
+input[type="file"]::file-selector-button{
+  font:inherit;font-weight:600;color:var(--text);background:var(--surface-2);border:1px solid var(--stroke);
+  border-radius:8px;padding:6px 10px;margin-right:10px;cursor:pointer;
+}
+.btn{
+  min-height:40px;padding:9px 16px;border-radius:12px;gap:7px;font-size:13.5px;font-weight:650;
+  border:1.5px solid var(--stroke);box-shadow:0 1px 2px rgba(15,23,42,.05),0 6px 14px -12px rgba(15,23,42,.25);
+  cursor:pointer;user-select:none;letter-spacing:.005em;
+}
+.btn:hover{transform:translateY(-1px);box-shadow:0 6px 16px -10px color-mix(in srgb,var(--hi) 55%,transparent)}
+.btn:active{transform:translateY(0) scale(.985);box-shadow:none}
+.btn:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 22%,transparent)}
+.btn.primary{background:linear-gradient(135deg,var(--hi),var(--hi-2));border-color:transparent;color:#fff;box-shadow:0 10px 20px -12px color-mix(in srgb,var(--hi) 85%,transparent),inset 0 1px 0 rgba(255,255,255,.25)}
+.btn.primary:hover{color:#fff;filter:brightness(1.06);box-shadow:0 12px 24px -12px color-mix(in srgb,var(--hi) 85%,transparent)}
+.btn.sm{min-height:34px;padding:6px 12px;font-size:12.5px;border-radius:10px}
+.btn.danger{color:var(--err);border-color:color-mix(in srgb,var(--err) 32%,var(--stroke));background:color-mix(in srgb,var(--err) 7%,var(--surface))}
+.btn.danger:hover{border-color:var(--err);color:var(--err);background:color-mix(in srgb,var(--err) 12%,var(--surface))}
+.btn:disabled{opacity:.5;cursor:not-allowed;transform:none;box-shadow:none;filter:none}
+.global-acc,.top-actions #accSel,.account-picker select{height:46px;min-height:46px;border-radius:13px;font-size:15px!important;font-weight:660}
+.global-acc{min-width:280px;width:300px}
+.account-picker select{padding:8px 40px 8px 14px!important}
+#hKind{min-width:170px}
+#cfgList input,#cfgList select{min-width:170px}
+@media(max-width:700px){
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea{font-size:16px!important;min-height:46px;padding:10px 13px;border-radius:13px}
+  select{padding-right:42px!important}
+  .btn{min-height:42px;padding:10px 15px;font-size:14px;border-radius:13px}
+  .btn.sm{min-height:36px;padding:7px 12px;font-size:13px;border-radius:11px}
+  .global-acc,.top-actions #accSel,.account-picker select{height:48px;min-height:48px}
+  .account-picker select{padding:8px 40px 8px 13px!important}
+  #hKind{min-width:0;flex:1 1 100%}
+}
+
+/* ==========================================================================
+   其余控件精修：复选框/单选框、标签页、折叠面板、弹窗、Toast
+   ========================================================================== */
+input[type="checkbox"],input[type="radio"]{
+  -webkit-appearance:none!important;appearance:none!important;
+  width:18px!important;height:18px!important;min-width:18px;min-height:18px!important;
+  padding:0!important;margin:0;display:inline-grid;place-items:center;flex:0 0 auto;
+  background:var(--surface);border:1.5px solid var(--stroke-strong);border-radius:6px;
+  box-shadow:inset 0 1px 2px rgba(15,23,42,.06);cursor:pointer;vertical-align:middle;
+  transition:background .15s ease,border-color .15s ease,box-shadow .15s ease,transform .12s ease;
+}
+input[type="radio"]{border-radius:50%}
+input[type="checkbox"]::after{
+  content:"";width:9px;height:5px;border-left:2px solid #fff;border-bottom:2px solid #fff;
+  transform:rotate(-45deg) translateY(-1px) scale(0);transform-origin:center;transition:transform .14s ease;
+}
+input[type="radio"]::after{content:"";width:8px;height:8px;border-radius:50%;background:#fff;transform:scale(0);transition:transform .14s ease}
+input[type="checkbox"]:hover,input[type="radio"]:hover{border-color:var(--hi);box-shadow:0 0 0 3px color-mix(in srgb,var(--hi) 11%,transparent)}
+input[type="checkbox"]:checked,input[type="radio"]:checked{
+  background:linear-gradient(135deg,var(--hi),var(--hi-2));border-color:transparent;
+  box-shadow:0 3px 8px -3px color-mix(in srgb,var(--hi) 65%,transparent),inset 0 1px 0 rgba(255,255,255,.25);
+}
+input[type="checkbox"]:checked::after{transform:rotate(-45deg) translateY(-1px) scale(1)}
+input[type="radio"]:checked::after{transform:scale(1)}
+input[type="checkbox"]:active,input[type="radio"]:active{transform:scale(.92)}
+input[type="checkbox"]:focus-visible,input[type="radio"]:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 22%,transparent)}
+input[type="checkbox"]:disabled,input[type="radio"]:disabled{opacity:.45;cursor:not-allowed;transform:none}
+label:has(> input[type="checkbox"]),label:has(> input[type="radio"]){cursor:pointer;user-select:none}
+
+/* 标签页：统一胶囊高度、悬停抬升与选中态 */
+.task-tabs{gap:7px;align-items:center;flex-wrap:wrap}
+.task-tab{
+  min-height:34px;padding:7px 13px;border-radius:999px;border:1.5px solid var(--stroke);
+  background:var(--surface);color:var(--sub);font-size:12.5px;font-weight:650;cursor:pointer;
+  transition:border-color .16s ease,color .16s ease,background .16s ease,box-shadow .16s ease,transform .14s ease;
+}
+.task-tab:hover{border-color:color-mix(in srgb,var(--hi) 55%,var(--stroke));color:var(--text);background:var(--surface-2);transform:translateY(-1px)}
+.task-tab:active{transform:translateY(0) scale(.98)}
+.task-tab.active{background:linear-gradient(135deg,var(--hi),var(--hi-2));border-color:transparent;color:#fff;box-shadow:0 6px 14px -8px color-mix(in srgb,var(--hi) 80%,transparent)}
+.task-tab:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 22%,transparent)}
+.task-tab-count{min-width:20px;height:20px;padding:0 6px;border-radius:999px;display:inline-grid;place-items:center;background:var(--surface-2);color:var(--sub);font-size:11px;font-weight:700}
+.task-tab.active .task-tab-count{background:rgba(255,255,255,.22);color:#fff}
+
+/* 折叠面板（任务点作业等） */
+details.card>summary{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;list-style:none;
+  padding:2px 0;border-radius:10px;font-weight:650;user-select:none;transition:color .15s ease;
+}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::before{content:"▸";display:inline-grid;place-items:center;width:20px;height:20px;border-radius:7px;background:var(--surface-2);border:1px solid var(--stroke);color:var(--sub);font-size:11px;transition:transform .16s ease,background .16s ease,color .16s ease}
+details.card[open]>summary::before{transform:rotate(90deg);background:color-mix(in srgb,var(--hi) 14%,var(--surface));color:var(--hi);border-color:color-mix(in srgb,var(--hi) 25%,var(--stroke))}
+details.card>summary:hover{color:var(--hi)}
+details.card>summary:focus-visible{outline:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 20%,transparent)}
+
+/* 弹窗与遮罩 */
+#loginModal,#infoModal,#accountModal{backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+#loginModal>div,#infoModal>div,#accountModal>.card{
+  border-radius:20px!important;border:1px solid var(--stroke)!important;
+  box-shadow:var(--shadow)!important;background:var(--surface)!important;padding:22px!important;
+}
+#accountModal .eyebrow{margin-bottom:2px}
+#accountModal input{margin-top:2px}
+
+/* Toast 提示 */
+.toast{
+  bottom:28px;padding:12px 20px;border-radius:14px;border:1px solid color-mix(in srgb,var(--text) 16%,transparent);
+  background:color-mix(in srgb,var(--text) 94%,var(--surface));color:var(--bg);
+  box-shadow:0 14px 34px -14px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);
+  font-size:13px;font-weight:650;letter-spacing:.005em;
+}
+.toast.show{transform:translate(-50%,-3px)}
+
+/* 平台卡片、工具栏与常用标签 */
+.platform-card{transition:border-color .18s ease,box-shadow .18s ease,transform .18s ease}
+.platform-card:hover{border-color:color-mix(in srgb,var(--hi) 28%,var(--stroke));box-shadow:var(--shadow)}
+.toolbar label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.toolbar label input[type="checkbox"]{margin:0}
+.tag{line-height:1.4}
+.schedule-row,.activity-toolbar{border-radius:12px}
+
+@media(hover:none){
+  .btn:hover,.task-tab:hover,.platform-card:hover{transform:none}
+}
+@media(max-width:700px){
+  input[type="checkbox"],input[type="radio"]{width:19px!important;height:19px!important;min-width:19px;min-height:19px!important}
+  .task-tab{min-height:36px;padding:8px 12px;font-size:12px}
+  .toast{border-radius:14px;padding:11px 15px}
+}
+
+/* ==========================================================================
+   自定义下拉组件：彻底替代浏览器原生 select 弹层
+   ========================================================================== */
+select.cselect-native{
+  position:absolute!important;inset:auto auto 0 0!important;width:1px!important;height:1px!important;
+  min-height:0!important;max-width:1px!important;padding:0!important;margin:0!important;border:0!important;
+  opacity:0!important;pointer-events:none!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;
+  appearance:none!important;background:none!important;box-shadow:none!important;
+}
+.cselect-wrap{
+  position:relative;display:inline-flex;align-items:center;vertical-align:middle;
+  min-height:42px;min-width:150px;max-width:100%;box-sizing:border-box;
+  color:var(--text);background:var(--surface);border:1.5px solid var(--stroke);border-radius:12px;
+  font-family:inherit;font-size:14px;font-weight:580;line-height:1.45;
+  box-shadow:0 1px 2px rgba(15,23,42,.04),inset 0 1px 0 rgba(255,255,255,.55);
+  cursor:pointer;user-select:none;
+  transition:border-color .16s ease,box-shadow .16s ease,background .16s ease,transform .12s ease;
+}
+html[data-theme="dark"] .cselect-wrap{box-shadow:0 1px 2px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.04)}
+.cselect-wrap:hover{border-color:color-mix(in srgb,var(--hi) 48%,var(--stroke-strong));background:color-mix(in srgb,var(--surface) 92%,var(--surface-2));box-shadow:0 0 0 3px color-mix(in srgb,var(--hi) 9%,transparent)}
+.cselect-wrap:focus-within,.cselect-wrap.cselect-open{border-color:var(--hi);background:var(--surface);box-shadow:0 0 0 4px color-mix(in srgb,var(--hi) 16%,transparent),0 2px 8px rgba(15,23,42,.06)}
+.cselect-wrap.cselect-disabled{opacity:.55;cursor:not-allowed;box-shadow:none}
+.cselect-trigger{
+  appearance:none!important;-webkit-appearance:none!important;background:transparent!important;border:0!important;
+  box-shadow:none!important;margin:0!important;padding:8px 38px 8px 13px!important;border-radius:inherit!important;
+  width:100%;height:100%;min-height:inherit;color:inherit;font:inherit;text-align:left;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:inherit;outline:none!important;
+  white-space:nowrap;overflow:hidden;
+}
+.cselect-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cselect-caret{
+  width:8px;height:8px;flex:0 0 auto;margin-right:3px;
+  border-right:2px solid var(--sub);border-bottom:2px solid var(--sub);
+  transform:rotate(45deg) translateY(-2px);transition:transform .16s ease,border-color .16s ease;
+}
+.cselect-wrap:hover .cselect-caret{border-color:var(--hi)}
+.cselect-wrap.cselect-open .cselect-caret{transform:rotate(225deg) translate(-1px,-1px);border-color:var(--hi)}
+.cselect-wrap.cselect-lg{height:46px;min-height:46px;border-radius:13px;font-size:15px;font-weight:660}
+.cselect-wrap.cselect-lg .cselect-trigger{padding:8px 40px 8px 14px!important}
+.cselect-wrap.cselect-global{width:300px;min-width:280px}
+.cselect-wrap.cselect-flex{flex:1 1 auto;min-width:0}
+.cselect-menu{
+  position:fixed;z-index:99999;display:none;flex-direction:column;gap:2px;box-sizing:border-box;
+  padding:6px;background:var(--surface);color:var(--text);border:1.5px solid var(--stroke-strong);border-radius:13px;
+  box-shadow:0 24px 60px -18px rgba(15,23,42,.55),0 4px 14px rgba(15,23,42,.12);
+  max-height:min(320px,60vh);overflow:auto;overscroll-behavior:contain;
+  animation:cselectIn .12s ease;
+}
+html[data-theme="dark"] .cselect-menu{box-shadow:0 26px 64px -18px rgba(0,0,0,.82),0 4px 14px rgba(0,0,0,.32)}
+.cselect-menu.open{display:flex}
+@keyframes cselectIn{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:none}}
+.cselect-option{
+  appearance:none!important;display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;
+  border:0!important;background:transparent!important;box-shadow:none!important;color:var(--text)!important;
+  font-family:inherit!important;font-size:13.5px!important;font-weight:560!important;line-height:1.4!important;
+  text-align:left;padding:9px 10px!important;border-radius:9px!important;cursor:pointer;min-height:36px!important;
+  white-space:normal;overflow-wrap:anywhere;
+}
+.cselect-option::before{content:"";width:12px;flex:0 0 auto;text-align:center;font-size:11px;font-weight:800;color:var(--hi)}
+.cselect-option.selected::before{content:"✓"}
+.cselect-option:hover,.cselect-option.highlight{background:color-mix(in srgb,var(--hi) 10%,var(--surface-2))!important;color:var(--text)!important;transform:none!important}
+.cselect-option.selected{background:color-mix(in srgb,var(--hi) 14%,var(--surface))!important;color:var(--hi)!important;font-weight:700!important}
+.cselect-option:disabled{opacity:.42!important;cursor:not-allowed!important}
+.cselect-empty{padding:11px 12px;color:var(--sub);font-size:13px;text-align:center}
+@media(max-width:700px){
+  .cselect-wrap{min-height:46px;font-size:16px;min-width:140px}
+  .cselect-wrap.cselect-lg{height:48px;min-height:48px;font-size:16px}
+  .cselect-wrap.cselect-global{width:100%!important;min-width:0!important}
+  .cselect-wrap.cselect-flex{width:100%!important;flex:1 1 100%!important}
+  .cselect-trigger{padding:10px 40px 10px 13px!important;font-size:inherit!important}
+  .cselect-menu{border-radius:15px;padding:7px;max-height:min(360px,62vh)}
+  .cselect-option{font-size:15px!important;padding:11px 12px!important;min-height:42px!important}
+}
 </style>
 </head>
 <body>
@@ -731,6 +967,6 @@ tr:last-child td{border-bottom:0}
 </div>
 <script src="qr.js?v=20261223a"></script>
 <script src="jsqr.min.js?v=20261223a"></script>
-<script src="app.js?v=20261223ui"></script>
+<script src="app.js?v=20261223customselect"></script>
 </body>
 </html>

@@ -78,6 +78,13 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"doTaskPointHomework",
 		"老师布置 + 其他内容",
 		"运行中任务已实时生效",
+		"queueMetricValues",
+		"运行中 ${running} · 排队中 ${queued}",
+		"initCustomSelects",
+		"cselect-wrap",
+		"cselect-menu",
+		"clearPageAccountOverrides",
+		"return selectedAccount||''",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
@@ -114,6 +121,29 @@ func TestTaskQueueCardsAndTabsStyles(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Fatalf("任务队列卡片样式缺失 %q", want)
 		}
+	}
+}
+
+func TestFrontendFaviconIsLinkedAndEmbedded(t *testing.T) {
+	front, err := Frontend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := fs.ReadFile(front, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(index)
+	if !strings.Contains(html, `rel="icon"`) || !strings.Contains(html, `/favicon.svg`) {
+		t.Fatal("index.html 缺少 favicon link")
+	}
+	icon, err := fs.ReadFile(front, "favicon.svg")
+	if err != nil {
+		t.Fatalf("favicon.svg 未被 go:embed 嵌入: %v", err)
+	}
+	svg := string(icon)
+	if !strings.Contains(svg, "<svg") || !strings.Contains(svg, "linearGradient") || !strings.Contains(svg, "</svg>") {
+		t.Fatal("favicon.svg 内容不完整")
 	}
 }
 

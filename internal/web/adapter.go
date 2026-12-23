@@ -18,10 +18,14 @@ import (
 
 // Wire 把平台实现接到 Server 的函数变量上。
 func (s *Server) Wire() {
+	noAccountErr := fmt.Errorf("还没有账号，请先在「平台登录」页新建账号")
 	stateOf := func(account string) string {
 		slug := account
 		if slug == "" {
 			slug = s.profiles.Current()
+		}
+		if !core.ValidSlug(slug) {
+			return ""
 		}
 		return s.profiles.Profile(slug).StateDir()
 	}
@@ -130,6 +134,9 @@ func (s *Server) Wire() {
 		if slug == "" {
 			slug = s.profiles.Current()
 		}
+		if slug == "" {
+			return nil, noAccountErr
+		}
 		switch plat {
 		case "zhs":
 			return zhsOf(slug).Courses(deep)
@@ -146,6 +153,9 @@ func (s *Server) Wire() {
 		if slug == "" {
 			slug = s.profiles.Current()
 		}
+		if slug == "" {
+			return nil
+		}
 		switch plat {
 		case "zhs":
 			return zhsOf(slug).ScanHomework()
@@ -161,6 +171,9 @@ func (s *Server) Wire() {
 		if slug == "" {
 			slug = s.profiles.Current()
 		}
+		if slug == "" {
+			return nil
+		}
 		return cxPlain(slug).ScanTaskPointHomework()
 	}
 
@@ -168,6 +181,9 @@ func (s *Server) Wire() {
 		slug := account
 		if slug == "" {
 			slug = s.profiles.Current()
+		}
+		if slug == "" {
+			return noAccountErr
 		}
 		switch plat {
 		case "zhs":
@@ -184,6 +200,9 @@ func (s *Server) Wire() {
 		slug := account
 		if slug == "" {
 			slug = s.profiles.Current()
+		}
+		if slug == "" {
+			return noAccountErr
 		}
 		// 按 key 前缀分组：cxhw:/cx: → 学习通，其它 → 智慧树
 		cxItems, zhsItems := []core.HomeworkItem{}, []core.HomeworkItem{}
@@ -323,7 +342,12 @@ func (s *Server) Wire() {
 				}
 				pct := 30 + float64(i+1)*70/float64(n)
 				if skipped {
-					cb(hw.Name, pct, skipMsg)
+					if prepWork != nil && prepWork.IncompleteSkip() {
+						errs = append(errs, hw.Name+":"+skipMsg)
+						cb(hw.Name, pct, "未完成："+skipMsg)
+					} else {
+						cb(hw.Name, pct, skipMsg)
+					}
 					continue
 				}
 				// 展示已准备好的题目和答案；提交前保留类似真人读题/答题的随机时间。
@@ -394,6 +418,9 @@ func (s *Server) Wire() {
 		if slug == "" {
 			slug = s.profiles.Current()
 		}
+		if slug == "" {
+			return noAccountErr
+		}
 		zhsItems := []core.HomeworkItem{}
 		for _, it := range items {
 			if strings.HasPrefix(it.Key, "zhs:") {
@@ -436,6 +463,9 @@ func (s *Server) Wire() {
 	}
 
 	s.LoginStartFn = func(plat, slug string) (string, string, error) {
+		if !core.ValidSlug(slug) {
+			return "", "", noAccountErr
+		}
 		if plat == "chaoxing" {
 			sess, err := platform.StartCxQR(slug, stateOf(slug))
 			if err != nil {
@@ -474,25 +504,41 @@ func (s *Server) Wire() {
 	}
 
 	s.LoginPwdFn = func(plat, slug, user, pass string) (bool, string) {
+		if !core.ValidSlug(slug) {
+			return false, "请先在「平台登录」页新建账号"
+		}
 		if plat == "icve" {
 			return platform.LoginIcvePassword(slug, user, pass, stateOf(slug))
 		}
 		return platform.LoginPassword(slug, user, pass, stateOf(slug))
 	}
 	s.SaveTokenFn = func(slug, token string) error {
+		if !core.ValidSlug(slug) {
+			return noAccountErr
+		}
 		return platform.SaveToken(slug, token, stateOf(slug))
 	}
 	// 学习通课堂签到：活动扫描与二维码模拟扫码提交。
 	s.SigninActivitiesFn = func(account, courseID string) ([]platform.CxSigninActivity, []string, error) {
 		slug := s.resolveAccount(account)
+		if slug == "" {
+			return nil, nil, noAccountErr
+		}
 		return cxPlain(slug).SigninActivities(courseID)
 	}
 	s.SigninQRFn = func(account string, req platform.CxSignRequest) (platform.CxSignResult, error) {
 		slug := s.resolveAccount(account)
+		if slug == "" {
+			return platform.CxSignResult{}, noAccountErr
+		}
 		return cxPlain(slug).SubmitQRSign(req)
 	}
 	s.CxVerifyFn = func(account string) string {
-		return cxPlain(s.resolveAccount(account)).VerifyLogin()
+		slug := s.resolveAccount(account)
+		if slug == "" {
+			return "NONE"
+		}
+		return cxPlain(slug).VerifyLogin()
 	}
 
 	// 计划任务：dispatcher 把规则 payload 投递到任务队列（对齐 Java Scheduler→TaskQueue）。

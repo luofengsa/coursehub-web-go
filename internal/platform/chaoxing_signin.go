@@ -569,7 +569,7 @@ func (s *Chaoxing) signinSavedName() string {
 	if dir == "" {
 		slug := s.slug
 		if !core.ValidSlug(slug) {
-			slug = "default"
+			return ""
 		}
 		dir = filepath.Join("profiles", slug, "state")
 	}

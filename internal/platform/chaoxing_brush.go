@@ -30,7 +30,7 @@ func (s *Chaoxing) cxPoints(courseID, clazzID, cpi string) ([]cxPoint, error) {
 		return nil, err
 	}
 	out := []cxPoint{}
-	for _, li := range reLiBlock.FindAllString(r.Body, -1) {
+	for _, li := range chapterItems(r.Body) {
 		m := reCurID.FindStringSubmatch(li)
 		if len(m) < 2 {
 			continue
@@ -262,42 +262,57 @@ func (s *Chaoxing) decodeCourseCard(page string) ([]cxJob, cxJobInfo) {
 // getJobs 展开章节 cards（num=0..6）里的未完成任务点；同时回收 job_info（以最后一次为准）。
 func (s *Chaoxing) getJobs(courseID, clazzID, cpi, pointID string) ([]cxJob, cxJobInfo) {
 	out := []cxJob{}
-	var info cxJobInfo
+	var lastInfo cxJobInfo
+	info := cxJobInfo{ReportTI: 60}
+	hasInfo, anyMArg, sawNotOpen, sawArchived := false, false, false, false
 	for _, num := range []string{"0", "1", "2", "3", "4", "5", "6"} {
 		r, err := s.http.Get(cardsPageURL(clazzID, courseID, pointID, cpi, num), nil)
-		if err != nil {
+		if err != nil || r.Status != 200 {
 			continue
 		}
+		mArg := extractMArg(r.Body)
+		if len(mArg) == 0 {
+			// 卡片页按 num 分页，某页没有 mArg 即分页结束；先前已拿到的任务点保留。
+			if anyMArg {
+				break
+			}
+			continue
+		}
+		anyMArg = true
 		jobs, ji := s.decodeCourseCard(r.Body)
 		if ji.NotOpen {
-			info.NotOpen = true
+			sawNotOpen = true
 		}
 		if ji.Archived {
-			info.Archived = true // 聚合：任一卡片的 defaults 归档即短路整章上报
+			sawArchived = true
 		}
 		if ji.KToken != "" || ji.QnEnc != "" {
-			prevArchived := info.Archived
-			info = ji
-			info.NotOpen = false
-			info.Archived = info.Archived || prevArchived
+			lastInfo, hasInfo = ji, true
 		}
-		for j := range jobs {
-			if jobs[j].CardNum == "" {
-				jobs[j].CardNum = num
-			}
-			if jobs[j].KnowledgeID == "" {
-				jobs[j].KnowledgeID = pointID
-			}
-		}
-		out = append(out, jobs...)
-		// 实测学习通同一章节的全部附件（视频/文档/阅读/章节检测）均在 num=0 卡片返回；
-		// num=1..6 为空页。num=0 已带有效 mArg/任务信息时提前结束，避免每章白白多发 6 次请求
-		// （31~44 章课程从 217~308 次降到 31~44 次，扁平预取从分钟级降到秒级）。
-		if num == "0" && (len(jobs) > 0 || ji.NotOpen || ji.Archived || ji.KToken != "" || ji.QnEnc != "" || strings.Contains(r.Body, "mArg")) {
-			break
-		}
+		out = append(out, decorateCxCardJobs(jobs, ji, num, pointID)...)
 	}
+	if hasInfo {
+		info = lastInfo
+	}
+	info.NotOpen = sawNotOpen && !hasInfo
+	info.Archived = sawArchived || (hasInfo && lastInfo.Archived)
 	return out, info
+}
+
+// decorateCxCardJobs 给某一 cards 分页解析出的任务点补卡片序号、knowledgeid 和该页 defaults。
+// 同一章节的任务点可能分布在 num=0、1…多个 cards 页，每页 ktoken/qnenc 独立；
+// 任务点必须携带所属页的 defaults，后续提交/作答才不会被前页或后页 token 串用。
+func decorateCxCardJobs(jobs []cxJob, ji cxJobInfo, num, pointID string) []cxJob {
+	for j := range jobs {
+		if jobs[j].CardNum == "" {
+			jobs[j].CardNum = num
+		}
+		if jobs[j].KnowledgeID == "" {
+			jobs[j].KnowledgeID = pointID
+		}
+		jobs[j].CardInfo = ji
+	}
+	return jobs
 }
 
 // confirmEnd 到结尾后确认完成（对齐 XueXiTong-Plus/_confirm_end）：
@@ -725,6 +740,11 @@ func (s *Chaoxing) studyVideo(job cxJob, course courseInfo, speed float64, media
 
 // processJob 对齐 chaoxing process_job：video→Audio 回退，document/workid/read 分派。
 func (s *Chaoxing) processJob(job cxJob, course courseInfo, ji cxJobInfo, pointID string, speed float64) StudyResult {
+	if job.CardInfo.ReportTI > 0 {
+		archived := ji.Archived
+		ji = job.CardInfo
+		ji.Archived = archived || ji.Archived
+	}
 	switch job.Type {
 	case "live":
 		prop := job.Property
@@ -1062,8 +1082,11 @@ func (s *Chaoxing) prepareCxChapters(course courseInfo, pending []cxPoint, worke
 				switch {
 				case ji.NotOpen:
 					res.Status = cxPrepFailed
-				case ji.Archived || len(jobs) == 0:
+				case ji.Archived:
 					res.Status = cxPrepDone
+				case len(jobs) == 0:
+					// 章节列表仍标记未完成但 cards 未返回可执行任务点：不能当成已完成虚报 100%。
+					res.Status = cxPrepFailed
 				default:
 					res.Status = cxPrepJobs
 				}

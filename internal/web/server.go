@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.7.0"
+const appVersion = "1.7.1"
 
 // Server Web 服务。
 type Server struct {
@@ -279,10 +279,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			out = core.M("items", accounts)
 		case "/api/accounts/verify":
+			// 显式点击验证必须绕开 30 秒缓存重新探测一次；结果同时写入
+			// Server.verifyLast 与 LoginScanner 叠加缓存，确保验证返回与账号列表一致。
+			items := s.verifyAccountsFresh()
 			if s.loginScanner != nil {
-				s.loginScanner.Refresh()
+				s.loginScanner.Update(items)
 			}
-			items := s.verifyAccounts()
 			// 指定账号时只回该账号的结果，避免刷新某个账号却把别的账号状态一起改写。
 			if acc := q.Get("account"); acc != "" {
 				filtered := []map[string]interface{}{}
@@ -478,7 +480,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/login/nickname":
 			slug := q.Get("slug")
 			if slug == "" {
-				slug = "default"
+				slug = s.profiles.Current()
 			}
 			out = core.M("ok", true, "slug", slug,
 				"nickname", s.loginScanner.Nickname(slug), // 学习通（兼容旧字段）
@@ -833,7 +835,15 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				out = core.M("ok", false)
 			}
 		case "/api/qrlogin/start":
-			plat, slug := core.JStrDef(d, "platform", "zhs"), core.JStrDef(d, "slug", "default")
+			plat, slug := core.JStrDef(d, "platform", "zhs"), core.JStr(d, "slug")
+			if slug == "" {
+				slug = s.profiles.Current()
+			}
+			if !core.ValidSlug(slug) {
+				out = core.M("error", "还没有账号，请先在「平台登录」页新建账号")
+				status = http.StatusBadRequest
+				break
+			}
 			if s.LoginStartFn != nil {
 				id, qr, err := s.LoginStartFn(plat, slug)
 				if err != nil {
@@ -967,6 +977,17 @@ func (s *Server) verifyAccounts() []map[string]interface{} {
 	if time.Since(s.verifyAt) < 30*time.Second && s.verifyLast != nil {
 		return s.verifyLast
 	}
+	return s.collectVerifyLocked()
+}
+
+// verifyAccountsFresh 强制重新探测一次（显式验证按钮使用），忽略 30 秒缓存。
+func (s *Server) verifyAccountsFresh() []map[string]interface{} {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
+	return s.collectVerifyLocked()
+}
+
+func (s *Server) collectVerifyLocked() []map[string]interface{} {
 	items := []map[string]interface{}{}
 	if s.VerifyFn != nil {
 		items = s.VerifyFn()
@@ -1297,6 +1318,9 @@ func (s *Server) submitTask(name string, payload map[string]interface{}) (string
 	}
 	// 账号为空时按当前档案入队，确保队列按同一账号串行；不同账号互不占槽位。
 	acc := s.resolveAccount(core.JStr(payload, "account"))
+	if acc == "" {
+		return "", fmt.Errorf("还没有账号，请先在「平台登录」页新建账号")
+	}
 	payload["account"] = acc
 	if name == "" {
 		name = core.JStr(payload, "name")
@@ -1594,7 +1618,10 @@ func (s *Server) scanHomeworkAllAccounts(plats []string, undone bool) []map[stri
 
 // importCookies 导入 cookie（对齐 Java WebServer.importCookies）。
 func (s *Server) importCookies(d map[string]interface{}) map[string]interface{} {
-	slug := core.JStrDef(d, "slug", "default")
+	slug := core.JStr(d, "slug")
+	if slug == "" {
+		slug = s.profiles.Current()
+	}
 	plat := core.JStrDef(d, "platform", "zhs")
 	text := strings.TrimSpace(core.JStr(d, "text"))
 	dir := s.profiles.Profile(slug).StateDir()
@@ -1656,7 +1683,10 @@ func (s *Server) importCookies(d map[string]interface{}) map[string]interface{} 
 
 // clearLogin 清除指定平台登录态文件（对齐 Java WebServer.clearLogin）。
 func (s *Server) clearLogin(d map[string]interface{}) map[string]interface{} {
-	slug := core.JStrDef(d, "slug", "default")
+	slug := core.JStr(d, "slug")
+	if slug == "" {
+		slug = s.profiles.Current()
+	}
 	plat := core.JStrDef(d, "platform", "zhs")
 	if !core.ValidSlug(slug) {
 		return core.M("ok", false, "message", "非法档案名")

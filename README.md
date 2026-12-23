@@ -15,7 +15,7 @@ go build -o coursehub-web.exe .   # 编译单文件
 .\coursehub-web.exe               # 运行（或双击 exe）
 ```
 
-启动后浏览器打开 `http://localhost:8090`。数据根 = exe 所在目录（便携版解压即用）；也可用环境变量 `COURSEHUB_DATA` 指定数据目录（多实例隔离）。关闭控制台窗口即停止服务。
+启动后请在浏览器中手动打开 `http://localhost:8090`（服务不会自动弹出浏览器）。数据根 = exe 所在目录（便携版解压即用）；也可用环境变量 `COURSEHUB_DATA` 指定数据目录（多实例隔离）。关闭控制台窗口即停止服务。
 
 需要局域网访问时，在「设置」里打开 `lan_mode` 并重启，服务监听 `0.0.0.0`，同网段设备可用 `http://<本机IP>:8090` 访问。
 
@@ -55,7 +55,7 @@ go build -o coursehub-web.exe .   # 编译单文件
 
 ```
 coursehub-web-go/
-├── main.go                       # 入口：数据根、启动 Web、开浏览器
+├── main.go                       # 入口：数据根、启动 Web（不自动打开浏览器）
 ├── internal/
 │   ├── core/                     # 公共层：配置/HTTP/JSON/任务队列/账号/题库/防风控/验证码
 │   ├── platform/                 # 三平台协议：课程/刷课/作业/答题/登录/AI智课
@@ -84,20 +84,6 @@ node --check internal/web/web/app.js
 ## 说明
 
 本项目为本地个人工具，仅发布源码；学习通/智慧树/知到/智慧职教协议实现细节均内嵌在 `internal/platform/` 代码与注释中。
-
-## 隐私与脱敏
-
-- 仓库只保留源码与合成测试数据，不包含真实账号、Cookie、Token、API Key、权限码或真实课程/作业 ID。
-- `profiles/`、`web-data/`、`shared/`、`release/`、`docs/`、`artifacts/`、`.agents/`、日志和可执行文件均由 `.gitignore` 排除，只保留在本地。
-- 单元测试使用占位账号与合成 ID；需要真实账号的集成测试必须显式设置环境变量门控后才会运行。
-
-## 版本与发布
-
-当前版本 `v1.7.0`（见 `internal/web/server.go` 的 `appVersion`）。
-
-- 推送 `v*` 格式的 Git 标签（如 `v1.7.0`）会触发 GitHub Actions 自动测试、构建 Windows/Linux x64 单文件程序并创建 GitHub Release。
-- 也可以在 GitHub Actions 页面手动运行 **CI & Release** 工作流，填写 `version`（不带 `v` 前缀）和是否预发布。
-- 发布资产包含两个平台的可执行文件与 `SHA256SUMS.txt`；发布说明来自 `.github/release-notes.md`。
 
 ## 开源许可
 
