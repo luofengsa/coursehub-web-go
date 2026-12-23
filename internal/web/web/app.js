@@ -714,7 +714,8 @@ async function pageTasks(){
 async function renderTasks(){
   const d=await api('/api/tasks'); const rows=d.items||[]; const s=d.stats||{};
   if(!$('tStats')) return;
-  const scope=d.concurrency_scope==='per_account'?`单账号并发 ${d.concurrency} · 账号间不限`:`并发 ${d.concurrency}`;
+  const cxTasks=Number((d.platform_concurrency||{}).chaoxing||0);
+  const scope=d.concurrency_scope==='per_account'?`账号间不限${cxTasks>1?` · 学习通同账号可并行 ${cxTasks} 门课`:''} · 其他单账号串行`:`并发 ${d.concurrency}`;
   $('tStats').textContent=`${scope} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
   if(!rows.length){ TASK_SELECTED.clear(); if($('tList').dataset.empty!=='1'){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; $('tList').dataset.empty='1'; } return; }
   // 时间倒序（新任务在上面）+ 按 id 稳定复用行，避免乱序跳动。

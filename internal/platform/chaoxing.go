@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"coursehub/internal/core"
@@ -45,6 +46,7 @@ type Chaoxing struct {
 	stealth       *core.Stealth                                        // 防风控：休息/夜间暂停/限速
 	mistakes      *core.MistakeStore                                   // 错题本
 	jobs          int                                                  // 单账号章节内任务点并发（plats.chaoxing_jobs）
+	accountJobSem chan struct{}                                        // 跨课程任务共享的单账号任务点信号量（生产按 stateDir 共享）
 	videoLimiter  cxRateLimiter                                        // 单账号视频上报限速（账号间隔离）
 	jobLimiter    cxRateLimiter                                        // 单账号任务点限速（账号间隔离）
 	signCoursesFn func(bool) ([]core.CourseRow, error)                 // 测试注入课程列表（生产走 Courses）
@@ -66,6 +68,30 @@ func (s *Chaoxing) chapterJobs() int {
 		return 5 // 未注入设置时的旧行为兜底
 	}
 	return s.jobs
+}
+
+// 单账号跨课程任务共享的任务点并发信号量：同账号多门课同时刷时，
+// 总任务点并发仍不超过 chapterJobs，不会因多任务叠加成 N×线程数。
+var cxAccountJobSems sync.Map // stateDir -> chan struct{}
+
+func (s *Chaoxing) accountJobSemaphore() chan struct{} {
+	n := s.chapterJobs()
+	if n < 1 {
+		n = 1
+	}
+	if strings.TrimSpace(s.stateDir) == "" {
+		if s.accountJobSem == nil {
+			s.accountJobSem = make(chan struct{}, n)
+		}
+		return s.accountJobSem
+	}
+	key := filepath.Clean(s.stateDir)
+	if v, ok := cxAccountJobSems.Load(key); ok {
+		return v.(chan struct{})
+	}
+	sem := make(chan struct{}, n)
+	actual, _ := cxAccountJobSems.LoadOrStore(key, sem)
+	return actual.(chan struct{})
 }
 
 // cancelled 统一探测取消信号。

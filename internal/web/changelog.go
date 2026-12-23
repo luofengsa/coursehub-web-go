@@ -11,6 +11,15 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-23",
+		Title: "学习通刷课全课程扁平调度、多课并行与章节检测题目自动入 AI 题库",
+		Items: []string{
+			"同一课程所有待刷章节任务点摊平为课程全局队列：普通视频/文档/阅读优先于 workid 章节检测，慢任务不再占住章节 worker；任务点完成即刷新进度，失败只重试当前任务点",
+			"任务队列支持平台级单账号并发：学习通同账号可按 chaoxing_jobs（上限8）并行多门课程，不再一直 queued；同账号多课程共享任务点信号量，总并发不超过 chaoxing_jobs，其他平台仍串行",
+			"刷课章节检测 AI 现场答案归一后写回 AI 题库 web-data/ai-answers.json；后续刷课和作业命中题库，空答案/非AI来源/兜底猜选不写入",
+		},
+	},
+	{
+		Date:  "2026-12-23",
 		Title: "签到页多选有效学习通账号与登录态校验",
 		Items: []string{
 			"移除学习通单账号下拉：顶部改为有效学习通账号多选列表，只展示登录态 VALID 的账号；无效/未登录账号隐藏并提示数量",

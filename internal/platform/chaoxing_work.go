@@ -147,12 +147,19 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	}
 	// 查答案：题库 → 手动 → AI。
 	raw := make([]string, len(questions))
+	src := make([]string, len(questions)) // 题库 / 手动题库 / AI / 无答案
 	for i, q := range questions {
 		if qt := chapterWorkQtype(q.Code); qt >= 0 {
 			raw[i] = BankQuery(q.Title, qt, "")
+			if raw[i] != "" {
+				src[i] = "题库"
+			}
 		}
 		if raw[i] == "" && s.manual != nil {
 			raw[i] = s.manual.Get(q.Title)
+			if raw[i] != "" {
+				src[i] = "手动题库"
+			}
 		}
 	}
 	if s.ai != nil && s.ai.Available() {
@@ -168,6 +175,9 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 			for k, i := range idx {
 				if k < len(got) {
 					raw[i] = got[k]
+					if strings.TrimSpace(raw[i]) != "" {
+						src[i] = "AI"
+					}
 				}
 			}
 		}
@@ -191,8 +201,15 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 		s.preview(core.M("title", job.Name, "total", len(questions), "done", filled, "questions", pq, "phase", phase))
 	}
 	ids := []string{}
+	normalized := make([]string, len(questions))
+	for i := range questions {
+		normalized[i] = normalizeWorkAnswer(questions[i].Code, raw[i])
+	}
+	// 刷课章节检测里 AI 现场生成的答案，归一后写回 AI 题库，后续作业/章节检测直接命中，
+	// 不再重复消耗 AI 请求。空答案及兜底猜选不写入，避免污染题库。
+	persistChapterWorkAnswers(s.ai, questions, normalized, src)
 	for i, q := range questions {
-		ans := chapterWorkFallback(q.Code, normalizeWorkAnswer(q.Code, raw[i]))
+		ans := chapterWorkFallback(q.Code, normalized[i])
 		form.Set("answer"+q.ID, ans)
 		form.Set("answertype"+q.ID, q.Code)
 		ids = append(ids, q.ID)
@@ -233,6 +250,20 @@ func (s *Chaoxing) submitCxWorkByBank(job cxJob, course courseInfo, ji cxJobInfo
 	return core.JBool(core.JObj(core.Parse(resp.Body))["status"]) ||
 		strings.Contains(resp.Body, `"status":true`) || strings.Contains(resp.Body, `"status":1`)
 
+}
+
+// persistChapterWorkAnswers 把章节检测中来源为 AI 且归一后非空的答案写入 AI 题库。
+func persistChapterWorkAnswers(ai *AiAnswerClient, questions []cxQuestion, normalized, src []string) {
+	if ai == nil || ai.Bank() == nil {
+		return
+	}
+	bank := ai.Bank()
+	for i, q := range questions {
+		if i >= len(normalized) || i >= len(src) || src[i] != "AI" || strings.TrimSpace(normalized[i]) == "" {
+			continue
+		}
+		bank.Put(aiBankKey(q.Title, q.Opts), normalized[i])
+	}
 }
 
 // chapterWorkQtype 章节检测题型码 → 题库题型码。-1 表示题库无对应类型（简答题），不查题库只走 AI。

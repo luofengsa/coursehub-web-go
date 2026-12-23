@@ -233,6 +233,9 @@ type TaskQueue struct {
 	seq         atomic.Int64
 	mu          sync.Mutex
 	accounts    map[string]*accountQueue
+	// platformLimits 按 lane 的平台后缀覆盖单账号并发上限（如 chaoxing 可同时跑多门课）。
+	// 具体任务内部的线程/信号量仍共享单账号总并发，避免并发数叠加。
+	platformLimits map[string]int
 
 	terminal    []string // 已结束任务的 id，FIFO 淘汰（上限 500）
 	terminalSet map[string]bool
@@ -334,7 +337,7 @@ func NewTaskQueueWithPersist(n int, persistPath string) *TaskQueue {
 	if n < 1 {
 		n = 1
 	}
-	q := &TaskQueue{concurrency: n, accounts: map[string]*accountQueue{}, terminalSet: map[string]bool{}, persistPath: persistPath}
+	q := &TaskQueue{concurrency: n, accounts: map[string]*accountQueue{}, platformLimits: map[string]int{}, terminalSet: map[string]bool{}, persistPath: persistPath}
 	if persistPath != "" {
 		q.flushTicker = time.NewTicker(time.Second)
 		q.stopFlush = make(chan struct{})
@@ -540,7 +543,11 @@ func (q *TaskQueue) enqueue(t *Task) bool {
 
 // dispatchLocked 在账号并发额度内启动排队任务。调用方必须持有 q.mu。
 func (q *TaskQueue) dispatchLocked(account string, aq *accountQueue) {
-	for aq.running < q.concurrency && len(aq.pending) > 0 {
+	limit := q.concurrency
+	if n := q.laneLimitLocked(account); n > 0 {
+		limit = n
+	}
+	for aq.running < limit && len(aq.pending) > 0 {
 		t := aq.pending[0]
 		aq.pending = aq.pending[1:]
 		if t.Cancelled() {
@@ -549,6 +556,50 @@ func (q *TaskQueue) dispatchLocked(account string, aq *accountQueue) {
 		aq.running++
 		go q.runAccountTask(account, t)
 	}
+}
+
+func (q *TaskQueue) laneLimitLocked(lane string) int {
+	if len(q.platformLimits) == 0 {
+		return 0
+	}
+	if i := strings.LastIndex(lane, "|"); i >= 0 && i+1 < len(lane) {
+		return q.platformLimits[lane[i+1:]]
+	}
+	return 0
+}
+
+// SetPlatformConcurrency 设置指定平台（lane 的 "账号|平台" 后缀）单账号任务并发数。
+// 队列基础 concurrency 保持不变，其他平台仍按原默认值串行。
+func (q *TaskQueue) SetPlatformConcurrency(platform string, n int) {
+	platform = strings.TrimSpace(platform)
+	if platform == "" {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	q.mu.Lock()
+	if q.platformLimits == nil {
+		q.platformLimits = map[string]int{}
+	}
+	q.platformLimits[platform] = n
+	// 新上限可能让已有排队任务立即启动；逐 lane 重新派发。
+	for lane, aq := range q.accounts {
+		if strings.HasSuffix(lane, "|"+platform) {
+			q.dispatchLocked(lane, aq)
+		}
+	}
+	q.mu.Unlock()
+}
+
+func (q *TaskQueue) PlatformConcurrency() map[string]int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make(map[string]int, len(q.platformLimits))
+	for k, v := range q.platformLimits {
+		out[k] = v
+	}
+	return out
 }
 
 // runAccountTask 执行一个已获得账号额度的任务，结束后释放该账号额度并继续调度。

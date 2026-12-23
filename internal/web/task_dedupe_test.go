@@ -80,6 +80,8 @@ func TestSubmitTaskDeduplicatesOverlap(t *testing.T) {
 // 重启恢复前应清理重复排队任务、补齐旧任务的平台通道。
 func TestPrepareQueuedTasksCleansDuplicatesAndSetsLane(t *testing.T) {
 	srv := newTestServer(t)
+	// 该测试验证旧版单通道串行恢复；临时期望学习通串行，避免第二个课程任务直接进入 running。
+	srv.queue.SetPlatformConcurrency("chaoxing", 1)
 	release := make(chan struct{})
 	fn := func(t *core.Task, cb func(string, float64, string)) error {
 		<-release

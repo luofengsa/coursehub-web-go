@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.4.1"
+const appVersion = "1.5.0"
 
 // Server Web 服务。
 type Server struct {
@@ -101,6 +101,15 @@ func NewServer(root string) *Server {
 	s.signinQueue = NewSigninQueue(s)
 	s.zhsProxy = NewZhsProxy(s)
 	s.captchaBrowser = NewCaptchaBrowserMgr(s)
+	// 学习通同一账号允许多门课程任务并行调度；实际任务点请求仍由平台层单账号共享信号量限流。
+	cxTaskLimit := s.config.GetInt("plats", "chaoxing_jobs", 8)
+	if cxTaskLimit < 1 {
+		cxTaskLimit = 1
+	}
+	if cxTaskLimit > 8 {
+		cxTaskLimit = 8
+	}
+	s.queue.SetPlatformConcurrency("chaoxing", cxTaskLimit)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
 	return s
 }
@@ -376,7 +385,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			out = s.signinQueue.Status()
 		case "/api/tasks":
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
-				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
+				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account",
+				"platform_concurrency", s.queue.PlatformConcurrency())
 		case "/api/tasks/get":
 			if taskMap := s.queue.Get(q.Get("id")); taskMap != nil {
 				out = taskMap

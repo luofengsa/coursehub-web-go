@@ -21,7 +21,7 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"getFilter('cUndone','1')",
 		"getFilter('hUndone','1')",
 		"/api/courses?platform=${plat}&deep=1",
-		"单账号并发 ${d.concurrency} · 账号间不限",
+		"学习通同账号可并行 ${cxTasks} 门课",
 		"cancelSelectedTasks()",
 		"每门课提交为独立任务",
 		"keys:[r.key]",
