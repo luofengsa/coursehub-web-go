@@ -570,3 +570,150 @@ func (a *AiAnswerClient) waitInterval() {
 var mdFenceGo = regexp.MustCompile(`(?s)^\s*` + "```" + `(?:json)?\s*|\s*` + "```" + `\s*$`)
 
 func stripFence(s string) string { return strings.TrimSpace(mdFenceGo.ReplaceAllString(s, "")) }
+
+// ---------------------------------------------------------------------------
+// OpenAI 兼容模型列表
+
+const aiModelsMaxBytes = 4 << 20
+
+// aiModelsURL 把设置页填写的 AI 接口地址规范成 /models 地址。
+// 支持直接填基础地址（含 /v1）、误填 /chat/completions、或已经填了 /models。
+func aiModelsURL(endpoint string) (string, error) {
+	ep := strings.TrimSpace(strings.TrimRight(endpoint, "/"))
+	if ep == "" {
+		return "", fmt.Errorf("请先填写 AI 接口地址")
+	}
+	u, err := url.Parse(ep)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("AI 接口地址格式错误，需以 http:// 或 https:// 开头")
+	}
+	path := strings.TrimRight(u.Path, "/")
+	low := strings.ToLower(path)
+	switch {
+	case strings.HasSuffix(low, "/chat/completions"):
+		path = path[:len(path)-len("/chat/completions")] + "/models"
+	case strings.HasSuffix(low, "/models"):
+	default:
+		path += "/models"
+	}
+	u.Path, u.RawPath = path, ""
+	return u.String(), nil
+}
+
+func collectModelEntries(v interface{}, out map[string]bool) {
+	switch x := v.(type) {
+	case string:
+		if name := strings.TrimSpace(x); name != "" {
+			out[name] = true
+		}
+	case map[string]interface{}:
+		for _, k := range []string{"id", "name", "model", "model_name"} {
+			if name, ok := x[k].(string); ok && strings.TrimSpace(name) != "" {
+				out[strings.TrimSpace(name)] = true
+				return
+			}
+		}
+	}
+}
+
+func extractModelList(raw interface{}) []interface{} {
+	if arr, ok := raw.([]interface{}); ok {
+		return arr
+	}
+	root, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	for _, k := range []string{"data", "models", "items", "list", "result"} {
+		switch v := root[k].(type) {
+		case []interface{}:
+			return v
+		case map[string]interface{}:
+			for _, k2 := range []string{"models", "items", "list", "records", "data"} {
+				if arr, ok := v[k2].([]interface{}); ok {
+					return arr
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// FetchAIModels 调用 OpenAI 兼容 GET {endpoint}/models，返回排序去重后的模型 ID。
+// 未填写 key 时只允许本机/回环地址（LM Studio、本地网关等无需鉴权的服务）。
+func FetchAIModels(endpoint, key string) ([]string, error) {
+	modelsURL, err := aiModelsURL(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	key = strings.TrimSpace(key)
+	if key == "" && !isLocalURL(endpoint) {
+		return nil, fmt.Errorf("API Key 未填写")
+	}
+	req, err := http.NewRequest("GET", modelsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造模型列表请求失败：%v", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "CourseHub-Web/1.0")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("连接 AI 接口失败：%v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, aiModelsMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取模型列表失败：%v", err)
+	}
+	if len(raw) > aiModelsMaxBytes {
+		return nil, fmt.Errorf("模型列表响应过大（超过 %d MB）", aiModelsMaxBytes>>20)
+	}
+	if resp.StatusCode != http.StatusOK {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, fmt.Errorf("API Key 无效或无权访问模型列表（HTTP %d）", resp.StatusCode)
+		case http.StatusNotFound:
+			return nil, fmt.Errorf("接口未提供 /models，请检查 AI 接口地址是否包含 /v1")
+		default:
+			msg := strings.Join(strings.Fields(string(raw)), " ")
+			if len([]rune(msg)) > 180 {
+				msg = string([]rune(msg)[:180])
+			}
+			if msg == "" {
+				return nil, fmt.Errorf("获取模型列表失败（HTTP %d）", resp.StatusCode)
+			}
+			return nil, fmt.Errorf("获取模型列表失败（HTTP %d）：%s", resp.StatusCode, msg)
+		}
+	}
+	parsed, err := core.ParseErr(string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("模型列表响应不是 JSON，请确认接口为 OpenAI 兼容格式")
+	}
+	entries := extractModelList(parsed)
+	set := map[string]bool{}
+	for _, e := range entries {
+		collectModelEntries(e, set)
+	}
+	if len(set) == 0 {
+		return nil, fmt.Errorf("接口返回成功，但没有可用模型")
+	}
+	out := make([]string, 0, len(set))
+	for name := range set {
+		out = append(out, name)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i]), strings.ToLower(out[j])
+		if a == b {
+			return out[i] < out[j]
+		}
+		return a < b
+	})
+	if len(out) > 5000 {
+		out = out[:5000]
+	}
+	return out, nil
+}

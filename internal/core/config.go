@@ -26,6 +26,9 @@ type ConfigField struct {
 // secretMask 密钥字段对外展示的掩码（用户未改动时原样提交，后端据此跳过写盘）。
 const secretMask = "••••••••"
 
+// IsSecretMask 判断提交值是否仍是密钥掩码（未改动）。
+func IsSecretMask(v string) bool { return v == secretMask }
+
 // secretKeys 需要隐藏明文的配置项（section.key）。
 var secretKeys = map[string]bool{
 	"question_bank.token": true,
