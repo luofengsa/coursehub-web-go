@@ -36,14 +36,14 @@ const PAGES = [
 /** 页面级账号选择：默认跟随全局账号（''=未指定），可在页面内临时覆盖 */
 function accountPicker(page, onchange){
   const cur=pageAcc(page); // 默认「全部账号」，与加载逻辑一致
-  return `<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
-    <div class="row wrap" style="gap:10px">
-      <b>选择账号</b>
+  return `<div class="card account-picker" style="margin-bottom:16px;border-left:3px solid var(--hi)">
+    <div class="row wrap account-picker-row" style="gap:10px">
+      <b class="account-picker-title">选择账号</b>
       <select id="ap_${esc(page)}" style="min-width:240px;padding:8px 12px;font-size:15px" onchange="window[${js('pageAccount_'+page)}]=this.value;${onchange}()">
         <option value="" ${cur===''?'selected':''}>全部账号</option>
         ${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===cur?'selected':''}>${esc(a.name)}</option>`).join('')}
       </select>
-      <span class="small muted">默认跟随右上角全局账号；选具体账号只看该账号</span>
+      <span class="small muted account-picker-hint">默认跟随右上角全局账号；选具体账号只看该账号</span>
     </div></div>`;
 }
 function pageAcc(page){
@@ -254,14 +254,14 @@ async function renderPlatCards(){
     const row=(key,n)=>{
       const name=(key==='chaoxing'?CX_NICKNAMES[a.slug]:key==='zhs'?ZHS_NICKNAMES[a.slug]:'')||'';
       const nick=name?` <span class="small muted">(${esc(name)})</span>`:'';
-      return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+      return `<div class="row spread wrap platform-row" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
       <span>${n}${nick}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
       <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
     };
-    return `<div class="card"><div class="row spread">
+    return `<div class="card platform-card"><div class="row spread wrap platform-card-head">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
-      <div class="row" style="gap:6px">
+      <div class="row wrap platform-actions" style="gap:6px">
         ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
         <button class="btn sm" onclick="refreshAccount(${js(a.slug)})" title="刷新该账号三平台状态">刷新</button>
         <button class="btn sm" onclick="renameAccount(${js(a.slug)},${js(a.name)})" title="重命名账号（登录态不受影响）">改名</button>
@@ -654,8 +654,8 @@ function renderHomework(){
     const clean=String(course||'').replace(/^\[知到\]\s*/,'').replace(/^\[学习通\]\s*/,'').replace(/^\[智慧职教\]\s*/,'');
     return tag+esc(clean);
   };
-  const hwTable=items=>`<table><thead><tr><th>${items.some(it=>isHwSelectable(it.r))?'<input type="checkbox" aria-label="全选" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-    ${items.map(it=>{const r=it.r; return `<tr><td>${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)}${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`;}).join('')}
+  const hwTable=items=>`<table class="hwTable"><thead><tr><th>${items.some(it=>isHwSelectable(it.r))?'<input type="checkbox" aria-label="全选" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
+    ${items.map(it=>{const r=it.r; return `<tr><td class="hw-check" data-label="选择">${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td class="hw-name" data-label="作业">${esc(r.name)}${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td data-label="平台"><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td data-label="状态"><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`;}).join('')}
   </tbody></table>`;
   // 每项带 HW_ROWS 中的索引，避免全部账号下不同账号同 key 串位。
   const indexed=rows.map(r=>({r,idx:HW_ROWS.indexOf(r)}));
@@ -961,8 +961,8 @@ async function pageProxies(){
 }
 function renderProxies(items){
   const el=$('pxList'); if(!el) return;
-  el.innerHTML=items.length?`<table><thead><tr><th>地址</th><th>状态</th><th>延迟</th><th>用量</th><th></th></tr></thead><tbody>`+
-    items.map(p=>`<tr><td>${esc(p.address)}</td><td><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td>${p.latency_ms>=0?esc(p.latency_ms)+'ms':'—'}</td><td>${esc(p.use_count||0)}</td><td><button class="btn sm danger" onclick="removeProxy(${js(p.address)})">删</button></td></tr>`).join('')+
+  el.innerHTML=items.length?`<table class="proxyTable"><thead><tr><th>地址</th><th>状态</th><th>延迟</th><th>用量</th><th></th></tr></thead><tbody>`+
+    items.map(p=>`<tr><td data-label="地址" class="proxy-address">${esc(p.address)}</td><td data-label="状态"><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td data-label="延迟">${p.latency_ms>=0?esc(p.latency_ms)+'ms':'—'}</td><td data-label="用量">${esc(p.use_count||0)}</td><td data-label="" class="row-act"><button class="btn sm danger" onclick="removeProxy(${js(p.address)})">删</button></td></tr>`).join('')+
     '</tbody></table>':'<div class="empty">暂无代理节点</div>';
 }
 async function addProxies(){ const text=$('pxText').value; const d=await post('/api/proxies/import',{text}); toast('新增 '+(d.added||0)+' 个'); refresh(); }
@@ -995,9 +995,9 @@ async function loadSchedCourses(){
 }
 function renderSchedules(items){
   const el=$('sList'); if(!el) return;
-  el.innerHTML=items.length?items.map(r=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-    <div><b>${esc(r.name)}</b><div class="small muted">${esc(r.type)} · ${esc(r.expr)} · ${esc(r.action)}</div></div>
-    <div class="row" style="gap:6px"><span class="tag ${r.enabled?'ok':'warn'}">${r.enabled?'启用':'停用'}</span>
+  el.innerHTML=items.length?items.map(r=>`<div class="row spread wrap schedule-row" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div class="schedule-info"><b>${esc(r.name)}</b><div class="small muted">${esc(r.type)} · ${esc(r.expr)} · ${esc(r.action)}</div></div>
+    <div class="row wrap schedule-actions" style="gap:6px"><span class="tag ${r.enabled?'ok':'warn'}">${r.enabled?'启用':'停用'}</span>
       <button class="btn sm" onclick="toggleSchedule(${js(r.id)},${!r.enabled})">${r.enabled?'停用':'启用'}</button>
       <button class="btn sm danger" onclick="removeSchedule(${js(r.id)})">删</button></div></div>`).join(''):'<div class="empty">暂无计划</div>';
 }
@@ -1016,7 +1016,7 @@ const TAG_META={'task-start':'任务开始','filter':'筛选','course-start':'�
 const LEVEL_META={ok:'成功',info:'信息',warn:'警告',err:'错误'};
 let ACT_ACC='',ACT_TAG='',ACT_PLAT='';
 async function pageActivity(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar" style="gap:8px"><h3 style="margin:0">任务动态</h3><span class="spacer"></span>
+  $('content').innerHTML=`<div class="card"><div class="toolbar activity-toolbar" style="gap:8px"><h3 style="margin:0">任务动态</h3><span class="spacer"></span>
     <select id="actAcc" onchange="ACT_ACC=this.value;renderActivity()"><option value="">全部账号</option></select>
     <select id="actPlat" onchange="ACT_PLAT=this.value;renderActivity()">${platOptions()}</select>
     <select id="actTag" onchange="ACT_TAG=this.value;renderActivity()"><option value="">全部类型</option></select>
@@ -2090,8 +2090,13 @@ async function doAddManual(){
 async function saveManual(){ const t=$('mqT').value.trim(),a=$('mqA').value.trim(); if(!t){toast('请填题目');return;} if(!a){toast('请填答案');return;} await post('/api/manual-answers/save',{title:t,answer:a}); pageBanks(); }
 
 /* ---------- 主题 ---------- */
-function initTheme(){ const t=localStorage.getItem('ch-theme')||'dark'; document.documentElement.dataset.theme=t; }
-$('themeBtn')&&$('themeBtn').addEventListener('click',()=>{ const t=document.documentElement.dataset.theme==='dark'?'light':'dark'; document.documentElement.dataset.theme=t; localStorage.setItem('ch-theme',t); });
+function applyThemeChrome(t){
+  document.documentElement.dataset.theme=t;
+  document.documentElement.style.colorScheme=t;
+  const meta=$('themeColor'); if(meta) meta.content=t==='dark'?'#0b1220':'#f4f7fb';
+}
+function initTheme(){ applyThemeChrome(localStorage.getItem('ch-theme')||'dark'); }
+$('themeBtn')&&$('themeBtn').addEventListener('click',()=>{ const t=document.documentElement.dataset.theme==='dark'?'light':'dark'; applyThemeChrome(t); localStorage.setItem('ch-theme',t); });
 
 initTheme(); refresh();
 
