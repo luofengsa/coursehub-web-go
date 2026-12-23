@@ -236,6 +236,13 @@ func PollQR(id string) *QRSession {
 		}
 		return nil
 	}
+	if len(id) >= 2 && id[:2] == "IQ" {
+		if c := PollIcveQR(id); c != nil {
+			return &QRSession{ID: c.ID, Slug: c.Slug, Platform: "icve",
+				QR: c.QRText, State: c.State, Message: c.Message}
+		}
+		return nil
+	}
 	return pollZhsQR(id)
 }
 
