@@ -116,3 +116,50 @@ func TestTaskQueueCardsAndTabsStyles(t *testing.T) {
 		}
 	}
 }
+
+func TestMobileUIResponsiveStyles(t *testing.T) {
+	front, err := Frontend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := fs.ReadFile(front, "index.html")
+	html := string(raw)
+	for _, want := range []string{
+		"viewport-fit=cover",
+		`name="theme-color"`,
+		`class="eyebrow"`,
+		"CourseHub UI Refresh",
+		"--surface-2:",
+		".eyebrow{",
+		"@media(max-width:1180px)",
+		"@media(max-width:920px)",
+		"@media(max-width:700px)",
+		"@media(max-width:380px)",
+		"bottom:calc(88px + var(--safe-bottom))",
+		".sidebar{",
+		"backdrop-filter:blur(22px)",
+		".hwTable,",
+		".proxyTable",
+		"#loginModal>div,#infoModal>div{",
+		"#cfgList .row>label{",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("手机端/全量 UI 样式缺失 %q", want)
+		}
+	}
+	rawJS, _ := fs.ReadFile(front, "app.js")
+	js := string(rawJS)
+	for _, want := range []string{
+		"applyThemeChrome(t)",
+		"platform-card-head",
+		"account-picker-row",
+		`class="hwTable"`,
+		`class="proxyTable"`,
+		"schedule-row",
+		"activity-toolbar",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("手机端/全量 UI 交互标记缺失 %q", want)
+		}
+	}
+}
