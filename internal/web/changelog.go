@@ -11,6 +11,16 @@ type changelogEntry struct {
 var changelogEntries = []changelogEntry{
 	{
 		Date:  "2026-12-23",
+		Title: "二维码图片解析与本地扫码缓存（多账号复用）",
+		Items: []string{
+			"上传任意二维码图片/相册截图时本地 jsQR 多尺度、多方向尝试解码（倒色回退），识别后自动解析并保存",
+			"解析 SIGNIN 原生码的 activeId/enc/动态 code(c/ code)、URL/query 与静态 code 二维码；新增 signDetail 动态码过期校验并拦截过期提交",
+			"新增本地持久化缓存 web-data/sign-qr-cache.json：保存原始二维码内容、enc/code、activeId/courseId、来源、时间与复用次数，按 activeId 更新最新值（最多 100 条）",
+			"签到页新增本地扫码缓存面板：填入编辑、删除、清空；切换其他学习通账号后可一键用同一缓存模拟扫码签到并累计复用次数",
+		},
+	},
+	{
+		Date:  "2026-12-23",
 		Title: "学习通线程数真正跑满（跨章节任务点共享并发池）",
 		Items: []string{
 			"修复学习通配置 4 线程但实际只看到 2 个视频在跑：原来章节串行处理，单章节只有 2 个长视频时其余线程很快做完文档后空闲",

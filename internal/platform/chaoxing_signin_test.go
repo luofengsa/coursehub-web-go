@@ -25,6 +25,7 @@ func TestParseCxSignQRFormats(t *testing.T) {
 		{"native", "SIGNIN:activeId=269000001&uid=9988&enc=ENC123-suffix", "269000001", "ENC123", "", "native", "", false},
 		{"native with course", "SIGNIN:activeId=269000001&uid=9988&courseId=course9&enc=ENC456-2", "269000001", "ENC456", "course9", "native", "", false},
 		{"native upper and c code", "SIGNIN:AID=269000005&UID=9988&C=CODE9&ENC=ENCUA-2", "269000005", "ENCUA", "", "native", "CODE9", false},
+		{"static code", "SIGNIN:id=269000006&code=STATIC2", "269000006", "", "", "native", "STATIC2", false},
 		{"url", "https://example.test/sign?activeId=269000002&enc=URLENC&courseId=course8", "269000002", "URLENC", "course8", "url", "", false},
 		{"kv", "activeId=269000003&enc=KVENV&courseId=course7", "269000003", "KVENV", "course7", "kv", "", false},
 		{"bare enc", "BAREENC123456-2", "", "BAREENC123456-2", "", "enc", "", false},
@@ -96,6 +97,15 @@ func TestChaoxingSigninActivitiesAndQRSignMock(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"result":1}`))
+		case "/newsign/signDetail":
+			switch r.URL.Query().Get("msg") {
+			case "OLD":
+				_, _ = w.Write([]byte(`{"isOver":0,"signCode":"NEWCODE"}`))
+			case "OVER":
+				_, _ = w.Write([]byte(`{"isOver":1,"signCode":"OVER"}`))
+			default:
+				_, _ = w.Write([]byte(`{"isOver":0,"signCode":"` + r.URL.Query().Get("msg") + `"}`))
+			}
 		case "/pptSign/stuSignajax":
 			if r.URL.Query().Get("enc") == "EXPIRED" {
 				_, _ = w.Write([]byte(`{"result":0,"msg":"二维码已过期"}`))
@@ -174,6 +184,34 @@ func TestChaoxingSigninActivitiesAndQRSignMock(t *testing.T) {
 	}
 	if bad.OK || bad.Signed || !strings.Contains(bad.Message, "二维码已过期") {
 		t.Fatalf("failure should not be reported signed: %#v", bad)
+	}
+	// 动态二维码 code 过期：signDetail 返回新 signCode，直接拦截且不提交。
+	mu.Lock()
+	delete(seen, "/pptSign/stuSignajax")
+	mu.Unlock()
+	expired, err := cx.SubmitQRSign(CxSignRequest{Raw: "SIGNIN:aid=269000001&code=OLD&enc=ENC123-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !expired.Expired || expired.OK || !strings.Contains(expired.Message, "二维码已过期") {
+		t.Fatalf("expired result=%#v", expired)
+	}
+	mu.Lock()
+	_, submitted := seen["/pptSign/stuSignajax"]
+	mu.Unlock()
+	if submitted {
+		t.Fatal("expired QR code must not be submitted")
+	}
+	// 静态 code 二维码（无 enc）应正常提交 code 参数。
+	staticRes, err := cx.SubmitQRSign(CxSignRequest{Raw: "SIGNIN:id=269000001&code=STATIC2"})
+	if err != nil || !staticRes.OK {
+		t.Fatalf("static code result=%#v err=%v", staticRes, err)
+	}
+	mu.Lock()
+	staticSub := seen["/pptSign/stuSignajax"]
+	mu.Unlock()
+	if staticSub.Get("code") != "STATIC2" || staticSub.Get("enc") != "" {
+		t.Fatalf("static code submit query=%v", staticSub)
 	}
 	// 非二维码活动拒绝提交。
 	otherReq := CxSignRequest{ActiveID: "269000099", Enc: "X12345"}

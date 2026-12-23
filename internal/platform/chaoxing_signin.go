@@ -85,6 +85,7 @@ type CxSignResult struct {
 	OK            bool     `json:"ok"`
 	Signed        bool     `json:"signed"`
 	AlreadySigned bool     `json:"alreadySigned,omitempty"`
+	Expired       bool     `json:"expired,omitempty"`
 	ActivityID    string   `json:"activityId"`
 	CourseID      string   `json:"courseId,omitempty"`
 	ClassID       string   `json:"classId,omitempty"`
@@ -209,8 +210,8 @@ func ResolveCxQRContent(req CxSignRequest) (CxQRContent, error) {
 	if out.Enc != "" && !validCxEnc(out.Enc) {
 		return CxQRContent{}, fmt.Errorf("enc 格式错误")
 	}
-	if out.ActiveID == "" && out.Enc == "" {
-		return CxQRContent{}, fmt.Errorf("请提供二维码内容或 enc")
+	if out.ActiveID == "" && out.Enc == "" && out.Code == "" {
+		return CxQRContent{}, fmt.Errorf("请提供二维码内容或 enc/code")
 	}
 	if out.ActiveID != "" {
 		out.Canonical = "SIGNIN:activeId=" + out.ActiveID
@@ -222,6 +223,8 @@ func ResolveCxQRContent(req CxSignRequest) (CxQRContent, error) {
 		}
 	} else if out.Enc != "" {
 		out.Canonical = "enc=" + url.QueryEscape(out.Enc)
+	} else if out.Code != "" {
+		out.Canonical = "code=" + url.QueryEscape(out.Code)
 	}
 	if out.Raw == "" {
 		out.Raw = out.Canonical
@@ -244,11 +247,11 @@ func ParseCxSignQR(raw string) (CxQRContent, error) {
 	switch {
 	case strings.HasPrefix(upper, "SIGNIN:"):
 		body = t[len("SIGNIN:"):]
-		// 原生格式在 enc 后带 "-<suffix>"；按公开实现，取第一个 '-' 之前的部分。
-		if i := strings.Index(body, "-"); i >= 0 {
-			body = body[:i]
-		}
+		// 原生格式 enc 值带 "-<suffix>"；只截断 enc 值本身，避免误伤 suffix 后面的 code/c 参数。
 		vals = parseCxSignKV(body)
+		if enc := vals.Get("enc"); strings.Contains(enc, "-") {
+			vals.Set("enc", strings.SplitN(enc, "-", 2)[0])
+		}
 		out.Source = "native"
 	case strings.Contains(t, "://"):
 		u, err := url.Parse(t)
@@ -306,8 +309,8 @@ func ParseCxSignQR(raw string) (CxQRContent, error) {
 	if out.Enc != "" && !validCxEnc(out.Enc) {
 		return out, fmt.Errorf("二维码 enc 格式错误")
 	}
-	if out.ActiveID == "" && out.Enc == "" {
-		return out, fmt.Errorf("二维码中未找到 activeId 或 enc")
+	if out.ActiveID == "" && out.Enc == "" && out.Code == "" {
+		return out, fmt.Errorf("二维码中未找到 activeId、enc 或 code")
 	}
 	if out.ActiveID != "" {
 		out.Canonical = "SIGNIN:activeId=" + out.ActiveID
@@ -319,6 +322,8 @@ func ParseCxSignQR(raw string) (CxQRContent, error) {
 		}
 	} else if out.Enc != "" {
 		out.Canonical = "enc=" + url.QueryEscape(out.Enc)
+	} else if out.Code != "" {
+		out.Canonical = "code=" + url.QueryEscape(out.Code)
 	}
 	return out, nil
 }
@@ -686,7 +691,9 @@ func (s *Chaoxing) submitQRSign(act CxSigninActivity, enc, code, name string, in
 		"longitude": info.Longitude, "altitude": "0",
 	})
 	q := url.Values{}
-	q.Set("enc", enc)
+	if enc != "" {
+		q.Set("enc", enc)
+	}
 	if code != "" {
 		q.Set("code", code)
 	}
@@ -730,6 +737,36 @@ func (s *Chaoxing) submitQRSign(act CxSigninActivity, enc, code, name string, in
 	return res
 }
 
+// qrSignDetailExpired 对齐 ChaoxingSignFaker.isQRCodeExpired：
+// 动态二维码带 code 时先查 /newsign/signDetail，isOver=1 或回传 signCode 不一致即过期。
+func (s *Chaoxing) qrSignDetailExpired(activeID, code string) (bool, error) {
+	if strings.TrimSpace(code) == "" {
+		return false, nil
+	}
+	q := url.Values{}
+	q.Set("activePrimaryId", activeID)
+	q.Set("type", "1")
+	q.Set("msg", code)
+	r, err := s.http.Get(cxMobileBase+"/newsign/signDetail?"+q.Encode(), nil)
+	if err != nil {
+		return false, err
+	}
+	if r.Status != 200 {
+		return false, fmt.Errorf("signDetail HTTP %d", r.Status)
+	}
+	root := core.JObj(core.Parse(r.Body))
+	if len(root) == 0 {
+		return false, fmt.Errorf("signDetail 返回为空")
+	}
+	if core.JNum(root, "isOver", 0) == 1 {
+		return true, nil
+	}
+	if sc := strings.TrimSpace(core.JStr(root, "signCode")); sc != "" && sc != code {
+		return true, nil
+	}
+	return false, nil
+}
+
 // SubmitQRSign 解析二维码内容/显式 enc，匹配进行中的二维码签到活动，并自动预签+提交。
 func (s *Chaoxing) SubmitQRSign(req CxSignRequest) (CxSignResult, error) {
 	s.reloadCookies()
@@ -740,8 +777,8 @@ func (s *Chaoxing) SubmitQRSign(req CxSignRequest) (CxSignResult, error) {
 	if err != nil {
 		return CxSignResult{}, err
 	}
-	if !validCxEnc(qr.Enc) {
-		return CxSignResult{}, fmt.Errorf("缺少有效的签到 enc（请扫描/粘贴教师投屏二维码）")
+	if !validCxEnc(qr.Enc) && strings.TrimSpace(qr.Code) == "" {
+		return CxSignResult{}, fmt.Errorf("缺少有效的签到 enc 或 code（请扫描/粘贴教师投屏二维码）")
 	}
 	filter := strings.TrimSpace(qr.CourseID)
 	acts, warnings, err := s.SigninActivities(filter)
@@ -800,6 +837,16 @@ func (s *Chaoxing) SubmitQRSign(req CxSignRequest) (CxSignResult, error) {
 			TypeName: CxSigninTypeName(2), Message: "当前签到状态为「" + act.AttendText + "」，不能提交二维码签到",
 			SubmittedAt: time.Now().UnixMilli(),
 		}, nil
+	}
+	if qr.Code != "" {
+		if expired, e := s.qrSignDetailExpired(act.ID, qr.Code); e == nil && expired {
+			return CxSignResult{
+				OK: false, Signed: false, Expired: true, ActivityID: act.ID, CourseID: act.CourseID,
+				ClassID: act.ClassID, CourseName: act.CourseName, ActivityName: act.Name,
+				TypeName: CxSigninTypeName(2), Message: "二维码已过期，请重新上传或扫描教师当前二维码",
+				SubmittedAt: time.Now().UnixMilli(),
+			}, nil
+		}
 	}
 	info, err := s.SigninActiveInfo(act.ID)
 	if err != nil {

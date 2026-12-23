@@ -28,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.2.0"
+const appVersion = "1.2.1"
 
 // Server Web 服务。
 type Server struct {
@@ -60,6 +60,7 @@ type Server struct {
 	logStore       *module.LogStore
 	cacheStore     *module.CacheStore
 	captchaStore   *core.CaptchaStore // 待人工处理的验证码（确认后继续原任务）
+	signQRCache    *core.SignQRCache  // 本地扫码结果缓存（二维码 enc/code，可供其他账号复用）
 	loginScanner   *module.LoginScanner
 	zhsProxy       *ZhsProxy          // 智慧树播放页/验证码反向代理（iframe 内嵌）
 	captchaBrowser *CaptchaBrowserMgr // 验证码浏览器中枢（只显示验证码弹窗，用户点选后回放）
@@ -94,6 +95,7 @@ func NewServer(root string) *Server {
 	s.logStore = module.NewLogStore(filepath.Join(dataDir, "full-log.jsonl"))
 	s.cacheStore = module.NewCacheStore(filepath.Join(root, "profiles"))
 	s.captchaStore = core.NewCaptchaStore(root)
+	s.signQRCache = core.NewSignQRCache(root)
 	s.zhsProxy = NewZhsProxy(s)
 	s.captchaBrowser = NewCaptchaBrowserMgr(s)
 	// scheduler 的 dispatcher 在 Wire 里注入（依赖 runTask），s.logStore 先就绪。
@@ -364,6 +366,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			} else {
 				out = core.M("ok", true, "account", acc, "items", items, "count", len(items), "warnings", warnings)
 			}
+		case "/api/sign/qr/cache":
+			items := s.signQRCache.List(clampLimit(q.Get("limit"), 50))
+			out = core.M("ok", true, "items", items, "count", len(items))
 		case "/api/tasks":
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
 				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
@@ -531,10 +536,21 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				out = core.M("ok", false, "message", err.Error())
 			} else {
+				source := core.JStrDef(d, "source", "parse")
+				saved, _ := s.signQRCache.Put(core.CachedSignQR{
+					ActiveID: parsed.ActiveID, Enc: parsed.Enc, Code: parsed.Code, CourseID: parsed.CourseID,
+					Raw: parsed.Raw, Canonical: parsed.Canonical, Source: source,
+				})
 				out = core.M("ok", true, "content", parsed.Raw, "canonical", parsed.Canonical,
 					"source", parsed.Source, "activeId", parsed.ActiveID, "enc", parsed.Enc,
-					"code", parsed.Code, "courseId", parsed.CourseID)
+					"code", parsed.Code, "courseId", parsed.CourseID, "cacheId", saved.ID)
 			}
+		case "/api/sign/qr/cache/delete":
+			out = core.M("ok", s.signQRCache.Delete(core.JStr(d, "id")))
+		case "/api/sign/qr/cache/clear":
+			n := s.signQRCache.Clear()
+			s.log("info", fmt.Sprintf("已清空本地扫码缓存 %d 条", n))
+			out = core.M("ok", true, "count", n)
 		case "/api/sign/qr":
 			acc := s.resolveAccount(core.JStr(d, "account"))
 			if s.SigninQRFn == nil {
@@ -543,23 +559,71 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			req := platform.CxSignRequest{Raw: core.JStr(d, "content"), ActiveID: core.JStr(d, "activeId"),
 				Enc: core.JStr(d, "enc"), Code: core.JStr(d, "code"), CourseID: core.JStr(d, "courseId")}
+			cacheID := core.JStr(d, "cacheId")
+			if cacheID != "" {
+				it, ok := s.signQRCache.Get(cacheID)
+				if !ok {
+					out = core.M("ok", false, "signed", false, "account", acc, "message", "本地二维码缓存不存在或已删除")
+					break
+				}
+				if req.Raw == "" {
+					req.Raw = it.Raw
+				}
+				if req.ActiveID == "" {
+					req.ActiveID = it.ActiveID
+				}
+				if req.Enc == "" {
+					req.Enc = it.Enc
+				}
+				if req.Code == "" {
+					req.Code = it.Code
+				}
+				if req.CourseID == "" {
+					req.CourseID = it.CourseID
+				}
+				s.signQRCache.MarkUsed(cacheID)
+			}
+			source := core.JStrDef(d, "source", "submit")
+			// 先按二维码内容落本地缓存，即使当前账号已签/平台拒绝，其他账号仍可复用同一扫码内容。
+			if parsed, perr := platform.ResolveCxQRContent(req); perr == nil {
+				if saved, e := s.signQRCache.Put(core.CachedSignQR{
+					ActiveID: parsed.ActiveID, Enc: parsed.Enc, Code: parsed.Code, CourseID: parsed.CourseID,
+					Raw: parsed.Raw, Canonical: parsed.Canonical, Source: source,
+				}); e == nil {
+					cacheID = saved.ID
+				}
+			}
 			res, err := s.SigninQRFn(acc, req)
 			if err != nil {
 				s.log("warn", "学习通二维码签到失败："+err.Error())
-				out = core.M("ok", false, "signed", false, "account", acc, "message", err.Error())
+				out = core.M("ok", false, "signed", false, "account", acc, "message", err.Error(), "cacheId", cacheID)
 			} else {
 				if res.OK {
 					s.log("info", "学习通二维码签到成功："+acc+" 活动 "+res.ActivityID)
 				} else {
 					s.log("warn", "学习通二维码签到未成功："+res.Message)
 				}
-				out = core.M("ok", res.OK, "signed", res.Signed, "alreadySigned", res.AlreadySigned,
+				if parsed, perr := platform.ResolveCxQRContent(req); perr == nil && res.ActivityID != "" {
+					if saved, e := s.signQRCache.Put(core.CachedSignQR{
+						ActiveID: res.ActivityID, Enc: parsed.Enc, Code: parsed.Code, CourseID: res.CourseID,
+						Raw: parsed.Raw, Canonical: parsed.Canonical, Source: source,
+					}); e == nil {
+						cacheID = saved.ID
+					}
+				}
+				if res.Expired && cacheID != "" {
+					s.signQRCache.Delete(cacheID)
+					cacheID = ""
+				}
+				outMap := core.M("ok", res.OK, "signed", res.Signed, "alreadySigned", res.AlreadySigned,
+					"expired", res.Expired, "cacheId", cacheID,
 					"account", acc, "activityId", res.ActivityID, "courseId", res.CourseID, "classId", res.ClassID,
 					"courseName", res.CourseName, "activityName", res.ActivityName, "typeName", res.TypeName,
 					"name", res.Name, "message", res.Message, "submittedAt", res.SubmittedAt)
 				if len(res.Warnings) > 0 {
-					out.(map[string]interface{})["warnings"] = res.Warnings
+					outMap["warnings"] = res.Warnings
 				}
+				out = outMap
 			}
 		case "/api/captcha/confirm":
 			// 手动确认入口：用于在项目外（官方网页/APP/其他浏览器）完成验证码后的续跑；
