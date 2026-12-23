@@ -21,6 +21,7 @@ const PAGES = [
   ['dashboard','总览','⌂','一切从这里开始，掌握全局'],
   ['platforms','平台登录','◉','所有账号的三平台登录状态与入口'],
   ['courses','课程','▤','三平台课程与章节进度'],
+  ['signin','签到','☑','学习通课堂签到 · 二维码模拟扫码提交'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
   ['proxies','代理池','⇢','代理节点与健康检查'],
@@ -99,9 +100,9 @@ function updateFabCount(){
   const b=$('hwFabCount'); if(!b) return;
   b.textContent=n; b.style.display=n>0?'grid':'none';
 }
-function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} current=k; renderNav(); refresh(); }
+function go(k){ if(current==='signin'&&typeof stopSignCamera==='function') stopSignCamera(); if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} if(window._actTimer){clearInterval(window._actTimer);window._actTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,changelog:pageChangelog}[current]; fn&&fn(); api('/api/health').then(setHealthUI).catch(()=>{});
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,signin:pageSignin,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,activity:pageActivity,captchas:pageCaptchas,settings:pageSettings,banks:pageBanks,changelog:pageChangelog}[current]; fn&&fn(); api('/api/health').then(setHealthUI).catch(()=>{});
   api('/api/captchas').then(d=>updateCapBadge(d.pending||0)).catch(()=>{});
 }
 // 服务连接状态：右上角在线/离线 + 左下角「已连接 · v版本号」（原来左下角是写死的「连接中…」）。
@@ -851,6 +852,323 @@ let CAP_ITEMS=[];
 let CAP_SESSION={}; // 验证码 id → 浏览器会话状态（由后端 /api/captcha/browser/* 提供）
 let CAP_POLL={};    // 验证码 id → 轮询定时器（starting 状态下自动刷新）
 let _capSig='';     // 待处理验证码签名（全局轮询对比，变化时自动刷新验证码页）
+
+/* ---------- 学习通签到 ---------- */
+const SIGNIN={acc:'',items:[],warnings:[],busy:false,stream:null,scanTimer:null,loadedKey:''};
+
+function signinAccount(){
+  const valid=ACCOUNTS.map(a=>a.slug);
+  if(SIGNIN.acc&&valid.includes(SIGNIN.acc)) return SIGNIN.acc;
+  if(selectedAccount&&valid.includes(selectedAccount)){ SIGNIN.acc=selectedAccount; return selectedAccount; }
+  const best=ACCOUNTS.find(a=>a.chaoxing===true||a.chaoxing==='VALID')||ACCOUNTS[0];
+  SIGNIN.acc=best?best.slug:'';
+  return SIGNIN.acc;
+}
+
+async function pageSignin(){
+  await loadAccounts();
+  const acc=signinAccount();
+  const opts=ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===acc?'selected':''}>${esc(a.name)} (${esc(a.slug)})</option>`).join('');
+  $('content').innerHTML=`
+    <div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
+      <div class="row wrap" style="gap:10px;align-items:center">
+        <b>学习通账号</b>
+        <select id="sigAcc" onchange="onSigninAccountChange(this.value)" style="min-width:220px">${opts||'<option value="">没有账号</option>'}</select>
+        <button class="btn primary" onclick="loadSigninActivities()">↻ 扫描进行中签到</button>
+        <span id="sigScanStatus" class="small muted"></span>
+      </div>
+      <div class="small muted" style="margin-top:8px">二维码 enc 来自教师投屏二维码（有时效）。可以扫描教师投屏二维码，或把二维码内容 / enc 粘贴到下方，由本系统直接模拟扫码提交；账号登录态使用本机已保存的学习通 Cookie。</div>
+    </div>
+    <div class="grid g2">
+      <div class="card">
+        <h3>📷 二维码签到 / 模拟扫码提交</h3>
+        <p class="desc">支持完整 <code>SIGNIN:...</code> 二维码原串、含 activeId/enc 的链接，或直接填写 enc（可配合右侧进行中活动）。</p>
+        <textarea id="sigQrInput" placeholder="示例：SIGNIN:activeId=269000001&uid=...&enc=...-2&#10;也可以粘贴 https://...?...&enc=... 或 enc=..." style="min-height:100px"></textarea>
+        <div class="row wrap" style="gap:8px;margin-top:10px">
+          <button class="btn primary" id="sigSubmitBtn" onclick="submitSigninQR()">🚀 模拟扫码提交</button>
+          <button class="btn" onclick="openSignCamera()">📷 摄像头扫码</button>
+          <label class="btn" style="margin:0;display:inline-flex;align-items:center">🖼 上传二维码图片<input type="file" id="sigFile" accept="image/*" onchange="scanSignImage(event)" style="display:none"></label>
+          <button class="btn" onclick="previewSignQR()">▦ 解析 / 生成二维码</button>
+          <button class="btn" onclick="clearSignForm()">清空</button>
+        </div>
+        <div id="sigCamBox" style="display:none;margin-top:10px">
+          <video id="sigCam" playsinline muted style="width:100%;max-height:360px;border-radius:10px;background:#000;object-fit:cover"></video>
+          <div class="row spread" style="margin-top:6px"><span class="small muted">将教师投屏二维码对准摄像头，识别后自动提交…</span><button class="btn sm" onclick="stopSignCamera()">停止扫码</button></div>
+        </div>
+        <div class="row wrap" style="gap:8px;margin-top:12px">
+          <input id="sigActiveId" placeholder="可选 activeId" style="min-width:170px">
+          <input id="sigEnc" placeholder="可选 enc（若上方未包含）" style="min-width:190px">
+          <input id="sigCode" placeholder="可选 code（动态二维码）" style="min-width:170px">
+          <input id="sigCourseId" placeholder="可选 courseId" style="min-width:140px">
+        </div>
+        <div id="sigParseBox" style="margin-top:12px"></div>
+        <div id="sigQrPreview" style="margin-top:12px"></div>
+        <div id="sigResult" style="margin-top:12px"></div>
+      </div>
+      <div class="card">
+        <h3>进行中的签到活动</h3>
+        <p class="desc">仅显示 status=1 的进行中活动；已签到状态来自平台 getAttendInfo。当前版本先支持二维码签到。</p>
+        <div id="sigActs"><div class="small muted">点击「扫描进行中签到」检测…</div></div>
+      </div>
+    </div>`;
+  SIGNIN.loadedKey='';
+  loadSigninActivities();
+}
+
+function onSigninAccountChange(v){
+  SIGNIN.acc=v; SIGNIN.loadedKey=''; SIGNIN.items=[]; SIGNIN.warnings=[];
+  const r=$('sigResult'); if(r) r.innerHTML='';
+  loadSigninActivities();
+}
+
+async function loadSigninActivities(){
+  const acc=signinAccount();
+  const st=$('sigScanStatus');
+  if(!acc){ if(st) st.textContent='请先登录学习通账号'; return; }
+  if(st) st.textContent='正在扫描各课程签到活动…';
+  const d=await api('/api/sign/activities?account='+encodeURIComponent(acc));
+  if(current!=='signin') return;
+  if(!d || d.ok===false){
+    if(st) st.textContent='扫描失败';
+    const box=$('sigActs');
+    if(box) box.innerHTML=`<div class="tag err">扫描失败</div><div class="small muted" style="margin-top:6px">${esc((d&&(d.message||d.error))||'请求失败')}</div>`;
+    return;
+  }
+  SIGNIN.items=d.items||[]; SIGNIN.warnings=d.warnings||[]; SIGNIN.loadedKey=acc;
+  if(st) st.textContent=`发现 ${SIGNIN.items.length} 个进行中签到`+(SIGNIN.warnings.length?` · ${SIGNIN.warnings.length} 门课程扫描异常`:'');
+  renderSigninActivities();
+}
+
+function renderSigninActivities(){
+  const box=$('sigActs'); if(!box) return;
+  const items=SIGNIN.items||[];
+  let html='';
+  if(!items.length){
+    html='<div class="small muted">没有发现进行中的学习通签到活动。请确认老师已发起签到，或重新扫描。</div>';
+  }else{
+    html=items.map(a=>{
+      const qr=Number(a.otherId)===2;
+      const signed=!!a.signed;
+      const attend=Number(a.attendStatus||0);
+      const pending=!signed&&attend===0;
+      const stateText=signed?('✓ '+(a.attendText||'已签到')):(a.attendText||'待签到');
+      const when=a.startTime?' · '+new Date(Number(a.startTime)).toLocaleString():'';
+      return `<div class="card" style="padding:14px;margin-bottom:10px;border-left:3px solid ${qr?'var(--hi)':'var(--stroke)'}">
+        <div class="row spread wrap" style="gap:8px"><b>${esc(a.name||'签到活动')}</b><span class="tag ${qr?'hi':''}">${esc(a.typeName||('类型 '+a.otherId))}</span></div>
+        <div class="small muted" style="margin-top:5px">${esc(a.courseName||'')} · activeId ${esc(a.id)}${esc(when)}</div>
+        <div class="row wrap" style="gap:8px;margin-top:10px">
+          <span class="tag ${signed?'ok':(pending?'warn':'')}">${esc(stateText)}</span>
+          ${qr&&pending?`<button class="btn sm primary" onclick="pickSigninActivity(${js(a.id)},${js(a.courseId||'')})">选择此二维码签到</button>`:(qr?'<span class="small muted">当前状态不可提交</span>':'<span class="small muted">当前版本先支持二维码签到</span>')}
+        </div></div>`;
+    }).join('');
+  }
+  if(SIGNIN.warnings&&SIGNIN.warnings.length){
+    html+=`<div class="small muted" style="margin-top:8px">扫描提示：${esc(SIGNIN.warnings.slice(0,3).join('；'))}${SIGNIN.warnings.length>3?'…':''}</div>`;
+  }
+  box.innerHTML=html;
+}
+
+function pickSigninActivity(id,courseId){
+  if($('sigActiveId')) $('sigActiveId').value=id||'';
+  if($('sigCourseId')) $('sigCourseId').value=courseId||'';
+  toast('已选择活动 '+(id||''));
+  const el=$('sigEnc'); if(el&&!el.value) el.focus();
+}
+
+function signinReqFromForm(){
+  return {
+    account:signinAccount(),
+    content:(($('sigQrInput')||{}).value||'').trim(),
+    activeId:(($('sigActiveId')||{}).value||'').trim(),
+    enc:(($('sigEnc')||{}).value||'').trim(),
+    code:(($('sigCode')||{}).value||'').trim(),
+    courseId:(($('sigCourseId')||{}).value||'').trim(),
+  };
+}
+
+function clearSignForm(){
+  stopSignCamera();
+  ['sigQrInput','sigActiveId','sigEnc','sigCode','sigCourseId'].forEach(id=>{ const el=$(id); if(el) el.value=''; });
+  ['sigParseBox','sigQrPreview','sigResult'].forEach(id=>{ const el=$(id); if(el) el.innerHTML=''; });
+  const f=$('sigFile'); if(f) f.value='';
+}
+
+function renderSignQR(box,text){
+  if(!box) return;
+  if(!window.QR||typeof window.QR.encode!=='function'){
+    box.innerHTML='<span class="small muted">二维码编码库未加载</span>';
+    return;
+  }
+  try{
+    const qr=window.QR.encode(text,'M');
+    const quiet=4, scale=Math.max(4,Math.floor(320/(qr.size+quiet*2)));
+    const w=(qr.size+quiet*2)*scale;
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=w;
+    const ctx=cv.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,w); ctx.fillStyle='#000';
+    for(let y=0;y<qr.size;y++) for(let x=0;x<qr.size;x++) if(qr.modules[y][x]) ctx.fillRect((x+quiet)*scale,(y+quiet)*scale,scale,scale);
+    cv.style.width='min(240px,100%)'; cv.style.height='auto'; cv.style.borderRadius='10px'; cv.style.border='1px solid var(--stroke)'; cv.style.background='#fff';
+    const wrap=document.createElement('div'); wrap.style.cssText='display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap';
+    wrap.appendChild(cv);
+    const side=document.createElement('div'); side.style.cssText='flex:1;min-width:160px';
+    const cap=document.createElement('div'); cap.className='small muted'; cap.textContent='二维码预览（版本 '+qr.version+'，内容来自输入；手工 enc 会生成规范 SIGNIN 格式）';
+    const dl=document.createElement('a'); dl.className='btn sm'; dl.style.cssText='display:inline-block;margin-top:8px;text-decoration:none'; dl.href=cv.toDataURL('image/png'); dl.download='chaoxing-signin-qr.png'; dl.textContent='下载二维码 PNG';
+    side.appendChild(cap); side.appendChild(dl); wrap.appendChild(side);
+    box.innerHTML=''; box.appendChild(wrap);
+  }catch(e){
+    box.innerHTML=`<span class="small muted">二维码预览生成失败：${esc(e.message||e)}</span>`;
+  }
+}
+
+async function previewSignQR(){
+  const req=signinReqFromForm();
+  if(!req.content&&!req.enc&&!req.activeId){ toast('请先粘贴二维码内容或填写 enc/activeId'); return; }
+  const d=await post('/api/sign/qr/parse',req);
+  if(current!=='signin') return;
+  const pbox=$('sigParseBox'), qbox=$('sigQrPreview');
+  if(!d||!d.ok){
+    if(pbox) pbox.innerHTML=`<div class="tag err">解析失败</div> <span class="small muted">${esc((d&&(d.message||d.error))||'')}</span>`;
+    if(qbox) qbox.innerHTML='';
+    return;
+  }
+  if($('sigActiveId')&&d.activeId) $('sigActiveId').value=d.activeId;
+  if($('sigEnc')&&d.enc) $('sigEnc').value=d.enc;
+  if($('sigCode')&&d.code) $('sigCode').value=d.code;
+  if($('sigCourseId')&&d.courseId) $('sigCourseId').value=d.courseId;
+  if(pbox) pbox.innerHTML=`<div class="row wrap" style="gap:8px;align-items:center"><span class="tag ok">解析成功</span>
+    <span class="small muted">来源：${esc(d.source||'')} · activeId：${esc(d.activeId||'自动匹配')} · enc：${esc(d.enc||'')}${d.code?' · code：'+esc(d.code):''}</span></div>
+    <div class="small muted" style="margin-top:4px;word-break:break-all">规范内容：<code>${esc(d.canonical||'')}</code></div>`;
+  renderSignQR(qbox,d.content||d.canonical||req.content);
+}
+
+async function submitSigninQR(){
+  if(SIGNIN.busy) return;
+  const req=signinReqFromForm();
+  if(!req.content&&!req.enc){
+    toast('请先扫描/粘贴二维码内容或填写 enc');
+    return;
+  }
+  const btn=$('sigSubmitBtn'); if(btn) btn.disabled=true;
+  SIGNIN.busy=true;
+  const box=$('sigResult'); if(box) box.innerHTML='<div class="small muted">正在解析二维码、执行预签并模拟扫码提交…</div>';
+  const d=await post('/api/sign/qr',req);
+  SIGNIN.busy=false;
+  if(btn) btn.disabled=false;
+  if(current!=='signin') return;
+  const out=$('sigResult'); if(!out) return;
+  const msg=(d&&(d.message||d.error))||'未知错误';
+  if(d&&d.ok&&d.signed){
+    const warn=(d.warnings&&d.warnings.length)?`<div class="small muted" style="margin-top:6px">提示：${esc(d.warnings.join('；'))}</div>`:'';
+    out.innerHTML=`<div class="card" style="padding:12px;border-left:3px solid var(--ok)">
+      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag ok">✅ 签到成功</span>${d.alreadySigned?'<span class="tag">已签到，无需重复提交</span>':''}</div>
+      <div style="margin-top:6px;font-weight:600">${esc(msg)}</div>
+      <div class="small muted" style="margin-top:5px">活动 ${esc(d.activityId||'')} · ${esc(d.courseName||'')} ${esc(d.activityName||'')} · 姓名 ${esc(d.name||'')}</div>${warn}</div>`;
+    toast('学习通签到成功');
+    loadSigninActivities();
+  }else{
+    out.innerHTML=`<div class="card" style="padding:12px;border-left:3px solid var(--err)">
+      <div class="row wrap" style="gap:8px;align-items:center"><span class="tag err">签到未成功</span><span class="small muted">${esc((d&&(d.activityId||d.error))||'')}</span></div>
+      <div style="margin-top:6px;word-break:break-word">${esc(msg)}</div></div>`;
+    toast('签到未成功：'+String(msg).slice(0,60));
+  }
+}
+
+async function openSignCamera(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    toast('当前浏览器/地址不支持摄像头，请改用上传二维码图片或粘贴内容');
+    return;
+  }
+  stopSignCamera();
+  let stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+  }catch(e){
+    toast('无法打开摄像头：'+(e.message||e));
+    return;
+  }
+  const box=$('sigCamBox'), v=$('sigCam');
+  if(!box||!v){ stream.getTracks().forEach(t=>t.stop()); return; }
+  v.srcObject=stream; box.style.display='';
+  try{ await v.play(); }catch(e){}
+  SIGNIN.stream=stream;
+  const cv=document.createElement('canvas');
+  const ctx=cv.getContext('2d',{willReadFrequently:true});
+  const tick=()=>{
+    if(!SIGNIN.stream||current!=='signin') return;
+    if(v.readyState>=2&&v.videoWidth){
+      const maxSide=900, scale=Math.min(1,maxSide/Math.max(v.videoWidth,v.videoHeight));
+      cv.width=Math.max(1,Math.round(v.videoWidth*scale)); cv.height=Math.max(1,Math.round(v.videoHeight*scale));
+      if(cv.width>0&&cv.height>0){
+        ctx.drawImage(v,0,0,cv.width,cv.height);
+        let code='';
+        try{
+          const img=ctx.getImageData(0,0,cv.width,cv.height);
+          if(window.jsQR){
+            const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'dontInvert'});
+            if(r&&r.data) code=String(r.data).trim();
+          }
+        }catch(e){}
+        if(code){
+          stopSignCamera();
+          const inp=$('sigQrInput'); if(inp) inp.value=code;
+          toast('识别成功，正在模拟提交…');
+          submitSigninQR();
+          return;
+        }
+      }
+    }
+    SIGNIN.scanTimer=requestAnimationFrame(tick);
+  };
+  SIGNIN.scanTimer=requestAnimationFrame(tick);
+}
+
+function stopSignCamera(){
+  if(SIGNIN.scanTimer){ cancelAnimationFrame(SIGNIN.scanTimer); SIGNIN.scanTimer=null; }
+  if(SIGNIN.stream){ try{ SIGNIN.stream.getTracks().forEach(t=>t.stop()); }catch(e){} SIGNIN.stream=null; }
+  const v=$('sigCam'); if(v){ try{ v.pause(); }catch(e){} v.srcObject=null; }
+  const box=$('sigCamBox'); if(box) box.style.display='none';
+}
+
+async function signImageCanvas(file){
+  const maxSide=1400;
+  if(typeof createImageBitmap==='function'){
+    const bmp=await createImageBitmap(file);
+    try{
+      const scale=Math.min(1,maxSide/Math.max(bmp.width,bmp.height));
+      const cv=document.createElement('canvas'); cv.width=Math.max(1,Math.round(bmp.width*scale)); cv.height=Math.max(1,Math.round(bmp.height*scale));
+      cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+      return cv;
+    }finally{ if(bmp.close) try{ bmp.close(); }catch(e){} }
+  }
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image(); img.src=url; await img.decode();
+    const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
+    const cv=document.createElement('canvas'); cv.width=Math.max(1,Math.round(img.naturalWidth*scale)); cv.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+    return cv;
+  }finally{ URL.revokeObjectURL(url); }
+}
+
+async function scanSignImage(ev){
+  const input=ev&&ev.target; const file=input&&input.files&&input.files[0];
+  if(!file) return;
+  const pbox=$('sigParseBox'); if(pbox) pbox.innerHTML='<span class="small muted">正在识别图片中的二维码…</span>';
+  try{
+    if(!window.jsQR) throw new Error('二维码解码库未加载');
+    const cv=await signImageCanvas(file);
+    const ctx=cv.getContext('2d',{willReadFrequently:true}); const img=ctx.getImageData(0,0,cv.width,cv.height);
+    const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'attemptBoth'});
+    if(!r||!r.data) throw new Error('未识别到二维码，请换清晰图片或粘贴内容');
+    if(input) input.value='';
+    if(pbox) pbox.innerHTML='';
+    const ta=$('sigQrInput'); if(ta) ta.value=String(r.data).trim();
+    toast('识别成功，正在模拟提交…');
+    await submitSigninQR();
+  }catch(e){
+    if(pbox) pbox.innerHTML=`<div class="tag err">图片识别失败</div> <span class="small muted">${esc(e.message||e)}</span>`;
+    toast('二维码识别失败');
+  }
+}
 
 async function pageCaptchas(){
   $('content').innerHTML=`<div class="card">

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"coursehub/internal/core"
+	"coursehub/internal/platform"
 	"coursehub/internal/web/module"
 )
 
@@ -27,7 +28,7 @@ import (
 const maxBody = 1 << 20
 
 // appVersion 当前应用版本；发布新版本时与 Git tag 保持一致。
-const appVersion = "1.1.1"
+const appVersion = "1.2.0"
 
 // Server Web 服务。
 type Server struct {
@@ -74,6 +75,9 @@ type Server struct {
 	LoginPollFn  func(platform, id string) map[string]interface{}
 	LoginPwdFn   func(slug, user, pass string) (bool, string)
 	SaveTokenFn  func(slug, token string) error
+	// 学习通签到：活动扫描与二维码签到（Wire 注入平台实现）。
+	SigninActivitiesFn func(account, courseID string) ([]platform.CxSigninActivity, []string, error)
+	SigninQRFn         func(account string, req platform.CxSignRequest) (platform.CxSignResult, error)
 }
 
 func NewServer(root string) *Server {
@@ -348,6 +352,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				s.cacheStore.Write(slug, "homework_cache.json", outMaps)
 			}
 			out = core.M("count", len(outMaps), "items", outMaps, "cached", false)
+		case "/api/sign/activities":
+			acc := s.resolveAccount(q.Get("account"))
+			if s.SigninActivitiesFn == nil {
+				out = core.M("ok", false, "message", "签到功能未接入")
+				break
+			}
+			items, warnings, err := s.SigninActivitiesFn(acc, q.Get("courseId"))
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error(), "account", acc)
+			} else {
+				out = core.M("ok", true, "account", acc, "items", items, "count", len(items), "warnings", warnings)
+			}
 		case "/api/tasks":
 			out = core.M("items", s.queue.List(q.Get("status")), "stats", s.queue.Stats(),
 				"concurrency", s.queue.Concurrency(), "concurrency_scope", "per_account")
@@ -507,6 +523,43 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 				status = http.StatusBadRequest
 			} else {
 				out = core.M("ok", true, "task_id", tid)
+			}
+		case "/api/sign/qr/parse":
+			req := platform.CxSignRequest{Raw: core.JStr(d, "content"), ActiveID: core.JStr(d, "activeId"),
+				Enc: core.JStr(d, "enc"), Code: core.JStr(d, "code"), CourseID: core.JStr(d, "courseId")}
+			parsed, err := platform.ResolveCxQRContent(req)
+			if err != nil {
+				out = core.M("ok", false, "message", err.Error())
+			} else {
+				out = core.M("ok", true, "content", parsed.Raw, "canonical", parsed.Canonical,
+					"source", parsed.Source, "activeId", parsed.ActiveID, "enc", parsed.Enc,
+					"code", parsed.Code, "courseId", parsed.CourseID)
+			}
+		case "/api/sign/qr":
+			acc := s.resolveAccount(core.JStr(d, "account"))
+			if s.SigninQRFn == nil {
+				out = core.M("ok", false, "message", "签到功能未接入", "account", acc)
+				break
+			}
+			req := platform.CxSignRequest{Raw: core.JStr(d, "content"), ActiveID: core.JStr(d, "activeId"),
+				Enc: core.JStr(d, "enc"), Code: core.JStr(d, "code"), CourseID: core.JStr(d, "courseId")}
+			res, err := s.SigninQRFn(acc, req)
+			if err != nil {
+				s.log("warn", "学习通二维码签到失败："+err.Error())
+				out = core.M("ok", false, "signed", false, "account", acc, "message", err.Error())
+			} else {
+				if res.OK {
+					s.log("info", "学习通二维码签到成功："+acc+" 活动 "+res.ActivityID)
+				} else {
+					s.log("warn", "学习通二维码签到未成功："+res.Message)
+				}
+				out = core.M("ok", res.OK, "signed", res.Signed, "alreadySigned", res.AlreadySigned,
+					"account", acc, "activityId", res.ActivityID, "courseId", res.CourseID, "classId", res.ClassID,
+					"courseName", res.CourseName, "activityName", res.ActivityName, "typeName", res.TypeName,
+					"name", res.Name, "message", res.Message, "submittedAt", res.SubmittedAt)
+				if len(res.Warnings) > 0 {
+					out.(map[string]interface{})["warnings"] = res.Warnings
+				}
 			}
 		case "/api/captcha/confirm":
 			// 手动确认入口：用于在项目外（官方网页/APP/其他浏览器）完成验证码后的续跑；

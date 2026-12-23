@@ -30,6 +30,13 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"验证通过 · 已自动续刷",
 		"Number(s.progress)||0",
 		"transition:width .25s ease",
+		"['signin','签到','☑'",
+		"二维码签到 / 模拟扫码提交",
+		"submitSigninQR()",
+		"openSignCamera()",
+		"scanSignImage(event)",
+		"window.jsQR",
+		"window.QR.encode",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
