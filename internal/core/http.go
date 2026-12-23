@@ -202,6 +202,9 @@ func (h *Http) PostForm(u, body string, extra map[string]string) (Resp, error) {
 func (h *Http) PostJSON(u, body string, extra map[string]string) (Resp, error) {
 	return h.do(h.client, "POST", u, body, "application/json;charset=UTF-8", extra)
 }
+func (h *Http) PutJSON(u, body string, extra map[string]string) (Resp, error) {
+	return h.do(h.client, "PUT", u, body, "application/json;charset=UTF-8", extra)
+}
 
 func (h *Http) Location(r Resp) string { return r.Headers.Get("Location") }
 

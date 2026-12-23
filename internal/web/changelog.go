@@ -10,6 +10,17 @@ type changelogEntry struct {
 // changelogEntries 更新日志（随版本维护）。
 var changelogEntries = []changelogEntry{
 	{
+		Date:  "2026-12-23",
+		Title: "新增学习通签到系统（二维码模拟扫码提交）",
+		Items: []string{
+			"新增「签到」页：扫描学习通账号课程下进行中的签到活动，显示类型、开始时间、已签/未签状态",
+			"二维码签到：支持原生 SIGNIN 二维码原文、链接、enc、activeId/enc 手动输入；解析后自动匹配进行中活动",
+			"实现 preSign → analysis → analysis2 预签反爬链与 stuSignajax 提交，成功/失败均展示平台回执",
+			"支持摄像头实时扫码与上传二维码图片识别；提供二维码解析、规范化与 PNG 预览下载（内置本地 qr.js + jsQR，无外部请求）",
+			"当前先支持二维码签到；普通/手势/位置/签到码类型在活动列表中展示并通过类型校验拦截",
+		},
+	},
+	{
 		Date:  "2026-12-21",
 		Title: "全量代码审查：安全与并发稳定性修复",
 		Items: []string{

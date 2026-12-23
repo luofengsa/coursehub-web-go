@@ -319,6 +319,15 @@ func (s *Server) Wire() {
 	s.SaveTokenFn = func(slug, token string) error {
 		return platform.SaveToken(slug, token, stateOf(slug))
 	}
+	// 学习通课堂签到：活动扫描与二维码模拟扫码提交。
+	s.SigninActivitiesFn = func(account, courseID string) ([]platform.CxSigninActivity, []string, error) {
+		slug := s.resolveAccount(account)
+		return cxPlain(slug).SigninActivities(courseID)
+	}
+	s.SigninQRFn = func(account string, req platform.CxSignRequest) (platform.CxSignResult, error) {
+		slug := s.resolveAccount(account)
+		return cxPlain(slug).SubmitQRSign(req)
+	}
 
 	// 计划任务：dispatcher 把规则 payload 投递到任务队列（对齐 Java Scheduler→TaskQueue）。
 	s.scheduler = module.NewScheduler(filepath.Join(s.webDataDir, "schedules.json"),
