@@ -5,13 +5,16 @@ package platform
 
 // icve.go —— 智慧职教（icve）完整刷课协议。
 //
-// 参考本地 icve-multi 项目的实测协议，覆盖三套后台：
-//   - SPOC / 职教云：zjy2.icve.com.cn/prod-api，POST spoc/studyRecord（AES-128-ECB）
-//   - MOOC 学院：ai.icve.com.cn/prod-api，POST course/studyRecord（明文 JSON）
-//   - 资源库：zyk.icve.com.cn/prod-api，PUT teacher/studyRecord/（明文 JSON，末尾斜杠必需）
+// 参考本地 icve-multi 以及 GitHub 上更新的 11273/zjy-work-answer、11273/mooc-work-answer、
+// juba-zhang/icve-assistant 等项目的实测协议，同时兼容旧版与新版接口：
+//   - SPOC / 职教云：myCourseListNew 分页、study/record 树、POST spoc/studyRecord（AES）；
+//     新版支持标准/快速课程（isCriteria）与真实元数据页数/时长解析
+//   - MOOC/AI 优课：新版 ai/course/courseInfo/myCourse + /course/studyRecord；旧版回退 zjy2 列表
+//   - 资源库：新版 teacher/courseList/myCourseList + studyDesignList + 固定密钥 AES PUT /teacher/studyRecord；
+//     旧版回退 teacher/courseInfoStudent/myCourseList + 明文 PUT /teacher/studyRecord/
 //
 // 登录支持两种凭据：sso 票（UUID，用 auth/passLogin 换票）或已经换好的 JWT（直接作 Bearer）。
-// 三个域分别换票：zjy2 为主 token，AI 域用 X-AI-Token，资源库域用 ZYK token 覆盖 Authorization。
+// 三个域分别换票：zjy2 主 token、AI 域 Authorization/X-AI-Token、资源库域 Authorization。
 
 import (
 	"bytes"
@@ -45,6 +48,12 @@ const (
 	ZJY2 = "https://zjy2.icve.com.cn/prod-api"
 	// ZYK 资源库域。
 	ZYK = "https://zyk.icve.com.cn/prod-api"
+	// URC 课件转码与元数据接口。
+	URC = "https://urc.icve.com.cn/stage-api"
+	// icveStageProductID 转码状态接口使用的 productId（来自最新版 zjy-work-answer）。
+	icveStageProductID = "86f10208b7aa4d04b36c9600827a8272"
+	// icveZykAESKey 新版资源库 /teacher/studyRecord 的固定 AES-128-ECB 密钥。
+	icveZykAESKey = "djekiytolkijduey"
 
 	icveSpoc     = "spoc"
 	icveMooc     = "mooc"
@@ -65,9 +74,11 @@ type Icve struct {
 	userName string
 
 	// 域名基址（单测可替换为本地假平台）。
-	zjyBase string
-	aiBase  string
-	zykBase string
+	zjyBase  string
+	aiBase   string
+	zykBase  string
+	urcBase  string
+	zykStuID string
 
 	aiTried  bool
 	zykTried bool
@@ -93,6 +104,7 @@ func NewIcve() *Icve {
 		zjyBase:      ZJY2,
 		aiBase:       AI,
 		zykBase:      ZYK,
+		urcBase:      URC,
 		beatDelay:    120 * time.Millisecond,
 		retryDelay:   1500 * time.Millisecond,
 		timeFactor:   1.0,
@@ -120,14 +132,20 @@ type cell struct {
 	skip     bool // 作业/测验/讨论等无心跳意义的节点
 	durKnown bool // total 来自树字段或视频头探测，而不是兜底值
 	fileURL  string
+	apiNew   bool
+	fast     bool
+	raw      map[string]interface{}
 }
 
 type icveCourse struct {
-	kind     string
-	name     string
-	courseId string
-	infoId   string
-	classId  string
+	kind      string
+	name      string
+	courseId  string
+	infoId    string
+	classId   string
+	apiNew    bool
+	fast      bool
+	startTime string
 }
 
 func (c icveCourse) key() string {
@@ -336,12 +354,12 @@ func (s *Icve) headersFor(domain string, withAuth bool) map[string]string {
 			h["Authorization"] = "Bearer " + s.token
 		}
 	case "ai":
-		// 参考实现：Authorization 仍是主域 token，AI 域票放在 X-AI-Token。
-		if s.token != "" {
-			h["Authorization"] = "Bearer " + s.token
-		}
+		// 新版 AI 域自己换票后直接作为 Authorization；同时带上旧版 X-AI-Token 兼容。
 		if s.aiToken != "" {
+			h["Authorization"] = "Bearer " + s.aiToken
 			h["X-AI-Token"] = "Bearer " + s.aiToken
+		} else if s.token != "" {
+			h["Authorization"] = "Bearer " + s.token
 		}
 	case "zyk":
 		// 资源库域用 zyk 票覆盖 Authorization；没换到票时才退回主 token。
@@ -404,6 +422,27 @@ func (s *Icve) requestRaw(domain, method, path string, query url.Values, body in
 	return raw, resp.Status, nil
 }
 
+// requestRawPut 发送原样 PUT 文本（资源库新版心跳要求原始 Base64，且不是 JSON 包装）。
+func (s *Icve) requestRawPut(domain, path, raw, contentType string) (interface{}, int, error) {
+	u := s.baseFor(domain) + "/" + strings.TrimLeft(path, "/")
+	resp, err := s.http.PutRaw(u, raw, contentType, s.headersFor(domain, true))
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp.Status >= 400 {
+		return nil, resp.Status, fmt.Errorf("HTTP %d", resp.Status)
+	}
+	text := strings.TrimSpace(resp.Body)
+	if text == "" {
+		return map[string]interface{}{}, resp.Status, nil
+	}
+	out, parseErr := core.ParseErr(text)
+	if parseErr != nil {
+		return nil, resp.Status, fmt.Errorf("非 JSON 响应：HTTP %d", resp.Status)
+	}
+	return out, resp.Status, nil
+}
+
 func (s *Icve) fetchRows(domain, path string, query url.Values) ([]interface{}, error) {
 	raw, _, err := s.requestRaw(domain, "GET", path, query, nil, true)
 	if err != nil {
@@ -417,6 +456,93 @@ func (s *Icve) fetchRows(domain, path string, query url.Values) ([]interface{}, 
 		return nil, fmt.Errorf("%s", msg)
 	}
 	return rowsOf(raw), nil
+}
+
+func icveTotalCount(raw interface{}) int {
+	m, ok := raw.(map[string]interface{})
+	if !ok {
+		return -1
+	}
+	if _, ok := m["total"]; ok {
+		return core.JNum(m, "total", -1)
+	}
+	if data, ok := m["data"].(map[string]interface{}); ok {
+		if _, ok := data["total"]; ok {
+			return core.JNum(data, "total", -1)
+		}
+	}
+	return -1
+}
+
+// fetchPaged 拉取分页列表；新版课程接口都按 pageNum/pageSize + total 分页。
+func (s *Icve) fetchPaged(domain, path string, base url.Values) ([]interface{}, error) {
+	out := []interface{}{}
+	seen := map[string]bool{}
+	for page := 1; page <= 1000; page++ {
+		q := url.Values{}
+		for k, vs := range base {
+			q[k] = append([]string(nil), vs...)
+		}
+		q.Set("pageNum", strconv.Itoa(page))
+		q.Set("pageSize", "100")
+		raw, _, err := s.requestRaw(domain, "GET", path, q, nil, true)
+		if err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			return nil, fmt.Errorf("第 %d 页请求失败：%w", page, err)
+		}
+		if code := icveCode(raw); code >= 0 && code != 200 && code != 0 {
+			msg := icveMsg(raw)
+			if msg == "" {
+				msg = "code=" + strconv.Itoa(code)
+			}
+			return nil, fmt.Errorf("%s", msg)
+		}
+		rows := rowsOf(raw)
+		total := icveTotalCount(raw)
+		added := 0
+		for _, r := range rows {
+			key := ""
+			if m, ok := r.(map[string]interface{}); ok {
+				key = core.JStr(m, "id")
+				if key == "" {
+					cid := core.JStr(m, "courseId")
+					info := core.JStr(m, "courseInfoId")
+					classID := core.JStr(m, "classId")
+					if cid != "" || info != "" || classID != "" {
+						key = cid + "|" + info + "|" + classID
+					}
+				}
+			}
+			if key == "" {
+				rawRow, _ := json.Marshal(r)
+				key = string(rawRow)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, r)
+			added++
+		}
+		if total >= 0 && len(out) >= total {
+			return out, nil
+		}
+		if len(rows) == 0 {
+			if total >= 0 && len(out) < total {
+				return nil, fmt.Errorf("分页提前结束：已取 %d / %d", len(out), total)
+			}
+			return out, nil
+		}
+		if added == 0 {
+			if total >= 0 && len(out) < total {
+				return nil, fmt.Errorf("分页未前进：已取 %d / %d", len(out), total)
+			}
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("分页数量超过上限")
 }
 
 // rowsOf 通用行提取：数组直接返回；对象依次找 rows/data/list/records，
@@ -542,6 +668,7 @@ func (s *Icve) login() error {
 	}
 	if oldToken != s.token {
 		s.aiToken, s.zykToken = "", ""
+		s.zykStuID = ""
 		s.aiTried, s.zykTried = false, false
 		s.moocAPICache = ""
 	}
@@ -566,6 +693,20 @@ func (s *Icve) ensureAI() bool {
 		return false
 	}
 	s.aiToken = tok
+	// 新版 AI 域 getInfo 是 /system/baseUser/info；旧平台没有此路由时保持兼容不当作换票失败。
+	if raw, status, err := s.requestRaw("ai", "GET", "system/baseUser/info", nil, nil, true); err == nil {
+		if code := icveCode(raw); code >= 0 && code != 200 {
+			s.aiToken = ""
+			s.setLastError("AI 域令牌无效：" + icveMsg(raw))
+			return false
+		}
+		// 新版直接返回 data 对象；仅用于确认接口可用，不强制更新主域 stuID。
+		_ = icveObjectData(raw)
+	} else if status == 401 || status == 403 {
+		s.aiToken = ""
+		s.setLastError("AI 域令牌无效：" + err.Error())
+		return false
+	}
 	return true
 }
 
@@ -587,7 +728,39 @@ func (s *Icve) ensureZyk() bool {
 		return false
 	}
 	s.zykToken = tok
+	// 新版资源库 getInfo 用 /system/user/getInfo，且使用 zyk 自己的 token。
+	if raw, status, err := s.requestRaw("zyk", "GET", "system/user/getInfo", nil, nil, true); err == nil {
+		if code := icveCode(raw); code >= 0 && code != 200 {
+			s.zykToken = ""
+			s.setLastError("资源库域令牌无效：" + icveMsg(raw))
+			return false
+		}
+		root := core.JObj(raw)
+		user := core.JObj(root["user"])
+		if len(user) == 0 {
+			user = icveObjectData(raw)
+		}
+		if uid := core.JStr(user, "userId"); uid != "" {
+			s.zykStuID = uid
+		}
+	} else if status == 401 || status == 403 {
+		s.zykToken = ""
+		s.setLastError("资源库域令牌无效：" + err.Error())
+		return false
+	}
+	if s.zykStuID == "" {
+		s.zykStuID = s.stuID
+	}
 	return true
+}
+
+// icveObjectData 去掉 {code,data} 外壳：有 data 对象时返回 data，否则返回原对象。
+func icveObjectData(raw interface{}) map[string]interface{} {
+	root := core.JObj(raw)
+	if data, ok := root["data"].(map[string]interface{}); ok {
+		return data
+	}
+	return root
 }
 
 // ---------------------------------------------------------------------------
@@ -612,7 +785,12 @@ func (s *Icve) courses(deep bool) ([]core.CourseRow, error) {
 			Extra: map[string]string{
 				"kind": c.kind, "courseId": c.courseId,
 				"infoId": c.infoId, "classId": c.classId,
+				"api":       map[bool]string{true: "new", false: "old"}[c.apiNew],
+				"startTime": c.startTime,
 			},
+		}
+		if c.fast {
+			row.Extra["fast"] = "1"
 		}
 		if deep {
 			cells, err := s.cellsForCourse(c)
@@ -667,10 +845,22 @@ func icveCourseFromMap(kind string, raw interface{}) (icveCourse, bool) {
 		info = core.JStr(m, "resourceCourseInfoId")
 	}
 	classID := core.JStr(m, "classId")
+	fast := false
+	if kind == icveSpoc {
+		if _, exists := m["isCriteria"]; exists {
+			fast = core.JNum(m, "isCriteria", 1) == 0
+		}
+	}
+	startTime := core.JStr(m, "startTime")
+	if info == "" && kind == icveMooc {
+		// 新版 AI 课程列表把 courseInfoId 放在 id 字段。
+		info = core.JStr(m, "id")
+	}
 	if cid == "" && info == "" {
 		return icveCourse{}, false
 	}
-	return icveCourse{kind: kind, name: name, courseId: cid, infoId: info, classId: classID}, true
+	return icveCourse{kind: kind, name: name, courseId: cid, infoId: info, classId: classID,
+		fast: fast, startTime: startTime}, true
 }
 
 func (s *Icve) listCourses() ([]icveCourse, []error) {
@@ -686,25 +876,28 @@ func (s *Icve) listCourses() ([]icveCourse, []error) {
 		out = append(out, c)
 	}
 
-	// SPOC / 职教云
-	q := url.Values{"pageNum": {"1"}, "pageSize": {"100"}, "flag": {"3"}}
-	rows, err := s.fetchRows("zjy2", "spoc/courseInfoStudent/myCourseList", q)
+	// SPOC / 职教云：新版 myCourseListNew 分页（含标准/快速课程标记），失败回退旧接口。
+	spocNew := true
+	rows, err := s.fetchPaged("zjy2", "spoc/courseInfoStudent/myCourseListNew", url.Values{})
 	if err != nil || len(rows) == 0 {
 		firstErr := err
-		q2 := url.Values{"pageNum": {"1"}, "pageSize": {"100"}}
-		rows2, err2 := s.fetchRows("zjy2", "spoc/courseInfoStudent/app/myCourseList", q2)
-		if err2 == nil && len(rows2) > 0 {
-			rows, err = rows2, nil
-		} else if len(rows) == 0 {
-			if err2 != nil {
-				err = err2
-			} else {
+		spocNew = false
+		rows, err = s.fetchPaged("zjy2", "spoc/courseInfoStudent/myCourseList", url.Values{"flag": {"3"}})
+		if err != nil || len(rows) == 0 {
+			rows2, err2 := s.fetchPaged("zjy2", "spoc/courseInfoStudent/app/myCourseList", nil)
+			if err2 == nil && len(rows2) > 0 {
+				rows, err = rows2, nil
+			} else if err == nil {
 				err = firstErr
+				if err == nil {
+					err = err2
+				}
 			}
 		}
 	}
 	for _, r := range rows {
 		if c, ok := icveCourseFromMap(icveSpoc, r); ok {
+			c.apiNew = spocNew
 			add(c)
 		}
 	}
@@ -712,19 +905,40 @@ func (s *Icve) listCourses() ([]icveCourse, []error) {
 		errs = append(errs, fmt.Errorf("SPOC 列课失败：%w", err))
 	}
 
-	// MOOC 学院
-	qm := url.Values{"pageNum": {"1"}, "pageSize": {"100"}, "type": {"1"}}
-	mrows, merr := s.fetchRows("zjy2", "spoc/course/mooc/getMyCourseList", qm)
-	if merr != nil {
-		errs = append(errs, fmt.Errorf("MOOC 列课失败：%w", merr))
+	// MOOC 学院：新版走 AI 域 course/courseInfo/myCourse；旧版回退 zjy2 列表。
+	moocRows := []interface{}{}
+	var moocErr error
+	moocNew := false
+	if s.ensureAI() {
+		moocRows, moocErr = s.fetchPaged("ai", "course/courseInfo/myCourse",
+			url.Values{"queryStatus": {"1"}, "queryType": {"1"}})
+		if moocErr == nil && len(moocRows) > 0 {
+			moocNew = true
+		}
+	} else {
+		moocErr = fmt.Errorf("%s", s.lastError)
 	}
-	for _, r := range mrows {
+	if !moocNew {
+		oldRows, oldErr := s.fetchPaged("zjy2", "spoc/course/mooc/getMyCourseList", url.Values{"type": {"1"}})
+		if oldErr == nil && len(oldRows) > 0 {
+			moocRows, moocErr, moocNew = oldRows, nil, false
+		} else if len(moocRows) == 0 {
+			if oldErr != nil {
+				moocErr = oldErr
+			}
+		}
+	}
+	for _, r := range moocRows {
 		if c, ok := icveCourseFromMap(icveMooc, r); ok {
+			c.apiNew = moocNew
 			add(c)
 		}
 	}
+	if moocErr != nil && len(moocRows) == 0 {
+		errs = append(errs, fmt.Errorf("MOOC 列课失败：%w", moocErr))
+	}
 
-	// 资源库
+	// 资源库：新版 teacher/courseList/myCourseList 分页；旧版回退 teacher/courseInfoStudent/myCourseList。
 	if !s.ensureZyk() {
 		msg := s.lastError
 		if msg == "" {
@@ -732,15 +946,24 @@ func (s *Icve) listCourses() ([]icveCourse, []error) {
 		}
 		errs = append(errs, fmt.Errorf("%s", msg))
 	} else {
-		qz := url.Values{"pageNum": {"1"}, "pageSize": {"100"}}
-		zrows, zerr := s.fetchRows("zyk", "teacher/courseInfoStudent/myCourseList", qz)
-		if zerr != nil {
-			errs = append(errs, fmt.Errorf("资源库列课失败：%w", zerr))
+		zykNew := true
+		zrows, zerr := s.fetchPaged("zyk", "teacher/courseList/myCourseList", url.Values{"flag": {"1"}})
+		if zerr != nil || len(zrows) == 0 {
+			old, oldErr := s.fetchPaged("zyk", "teacher/courseInfoStudent/myCourseList", nil)
+			if oldErr == nil && len(old) > 0 {
+				zrows, zerr, zykNew = old, nil, false
+			} else if zerr == nil {
+				zerr = oldErr
+			}
 		}
 		for _, r := range zrows {
 			if c, ok := icveCourseFromMap(icveResource, r); ok {
+				c.apiNew = zykNew
 				add(c)
 			}
+		}
+		if zerr != nil && len(zrows) == 0 {
+			errs = append(errs, fmt.Errorf("资源库列课失败：%w", zerr))
 		}
 	}
 	return out, errs
@@ -759,12 +982,15 @@ var icveSkipTypes = []string{
 }
 
 var icveImageTypes = map[string]bool{
-	"图片": true, "img": true, "image": true, "jpg": true, "jpeg": true,
+	"图片": true, "图文": true, "img": true, "image": true, "jpg": true, "jpeg": true,
 	"png": true, "gif": true, "bmp": true, "webp": true,
 }
 
 var icveVideoTypes = map[string]bool{
-	"video": true, "mp4": true, "音频": true, "audio": true, "mp3": true,
+	"video": true, "mp4": true, "avi": true, "mov": true, "flv": true, "wmv": true,
+	"mpg": true, "mpeg": true, "m4v": true, "mkv": true, "webm": true, "3gp": true,
+	"音频": true, "audio": true, "mp3": true, "wav": true, "wma": true,
+	"m4a": true, "aac": true, "flac": true, "ogg": true,
 }
 
 func icveIsContainer(ft string) bool {
@@ -841,6 +1067,9 @@ func (s *Icve) makeCell(course icveCourse, node map[string]interface{}, parent s
 	if name == "" {
 		name = core.JStr(node, "cellName")
 	}
+	if name == "" {
+		name = core.JStr(node, "title")
+	}
 	id := core.JStr(node, "id")
 	if id == "" {
 		id = core.JStr(node, "sourceId")
@@ -878,6 +1107,7 @@ func (s *Icve) makeCell(course icveCourse, node map[string]interface{}, parent s
 		fileType: ft, name: name, total: icveRound2(total), speed: speed,
 		done: speed >= 100, image: image, skip: icveIsSkippable(ft),
 		durKnown: rawSec > 0, fileURL: icveExtractFileURL(node),
+		apiNew: course.apiNew, fast: course.fast, raw: node,
 	}
 }
 
@@ -926,11 +1156,41 @@ func (s *Icve) spocLevel(c icveCourse, level int, parent string) ([]interface{},
 }
 
 func (s *Icve) cellsSpoc(c icveCourse) ([]cell, error) {
+	if c.fast {
+		return s.cellsSpocFast(c)
+	}
 	out := []cell{}
 	visited := map[string]bool{}
 	seenCell := map[string]bool{}
 	var firstErr error
 	var walk func(level int, parent string, depth int)
+	var consume func(node map[string]interface{}, parent string, level, depth int)
+	consume = func(node map[string]interface{}, parent string, level, depth int) {
+		if depth > 10 {
+			return
+		}
+		ft := core.JStr(node, "fileType")
+		id := core.JStr(node, "id")
+		if id == "" && ft == "" {
+			return
+		}
+		if children := core.JArr(node["children"]); len(children) > 0 {
+			for _, rawChild := range children {
+				consume(core.JObj(rawChild), id, level, depth+1)
+			}
+			return
+		}
+		if icveIsContainer(ft) && id != "" {
+			walk(level+1, id, depth+1)
+			return
+		}
+		cc := s.makeCell(c, node, parent)
+		if cc.sourceId != "" && seenCell[cc.sourceId] {
+			return
+		}
+		seenCell[cc.sourceId] = true
+		out = append(out, cc)
+	}
 	walk = func(level int, parent string, depth int) {
 		if depth > 8 {
 			return
@@ -949,26 +1209,63 @@ func (s *Icve) cellsSpoc(c icveCourse) ([]cell, error) {
 		}
 		for _, raw := range rows {
 			node := core.JObj(raw)
-			ft := core.JStr(node, "fileType")
-			id := core.JStr(node, "id")
-			if id == "" && ft == "" {
-				continue
-			}
-			if icveIsContainer(ft) {
-				walk(level+1, id, depth+1)
-				continue
-			}
-			cell := s.makeCell(c, node, parent)
-			if cell.sourceId != "" && seenCell[cell.sourceId] {
-				continue
-			}
-			seenCell[cell.sourceId] = true
-			out = append(out, cell)
+			consume(node, parent, level, depth)
 		}
 	}
 	walk(1, "0", 0)
 	if len(out) == 0 && firstErr != nil {
 		return nil, firstErr
+	}
+	return out, nil
+}
+
+// cellsSpocFast 拉取快速课程的活动日期，再按日期读取活动下的课件。
+func (s *Icve) cellsSpocFast(c icveCourse) ([]cell, error) {
+	startDate := "1970-01-01"
+	if len(c.startTime) >= 10 {
+		startDate = c.startTime[:10]
+	}
+	q := url.Values{
+		"courseId": {c.courseId}, "courseInfoId": {c.infoId}, "classId": {c.classId},
+		"startDate": {startDate}, "endDate": {time.Now().Add(24 * time.Hour).Format("2006-01-02")},
+		"teachType": {"1"},
+	}
+	activities, err := s.fetchPaged("zjy2", "spoc/courseFaceTeachActivity/getStudentTeachDate", q)
+	if err != nil {
+		return nil, err
+	}
+	out := []cell{}
+	seen := map[string]bool{}
+	for _, rawAct := range activities {
+		act := core.JObj(rawAct)
+		date := core.JStr(act, "dateStr")
+		actID := core.JStr(act, "id")
+		q2 := url.Values{
+			"courseId": {c.courseId}, "courseInfoId": {c.infoId}, "classId": {c.classId},
+			"teachType": {"1"}, "startDate": {date}, "EndDate": {date}, "requireType": {"2"},
+		}
+		raw, _, err := s.requestRaw("zjy2", "GET", "spoc/courseFaceTeachInfo/fast/student/info", q2, nil, true)
+		if err != nil {
+			continue
+		}
+		for _, r := range rowsOf(raw) {
+			node := core.JObj(r)
+			id := core.JStr(node, "id")
+			if id == "" {
+				id = core.JStr(node, "activityId")
+			}
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			node["id"] = id
+			if core.JStr(node, "name") == "" {
+				node["name"] = core.JStr(node, "title")
+			}
+			cc := s.makeCell(c, node, actID)
+			cc.fast = true
+			out = append(out, cc)
+		}
 	}
 	return out, nil
 }
@@ -983,19 +1280,28 @@ func (s *Icve) cellsMooc(c icveCourse) ([]cell, error) {
 	}
 	out := []cell{}
 	seen := map[string]bool{}
-	add := func(node map[string]interface{}, parent string) {
-		cc := s.makeCell(c, node, parent)
-		if cc.sourceId != "" && seen[cc.sourceId] {
-			return
+	expanded := map[string]bool{}
+	addCell := func(node map[string]interface{}, topChapter string) {
+		cc := s.makeCell(c, node, topChapter)
+		if topChapter != "" {
+			// 新版 AI 上报使用顶层章节 ID 作为 parentId（叶子自身 parentId 可能是节 ID）。
+			cc.parentId = topChapter
 		}
-		seen[cc.sourceId] = true
+		if cc.sourceId != "" {
+			if seen[cc.sourceId] {
+				return
+			}
+			seen[cc.sourceId] = true
+		}
 		out = append(out, cc)
 	}
-	var walk func(parent string, depth int)
-	walk = func(parent string, depth int) {
-		if depth > 8 {
+	var loadChildren func(parent, topChapter string, depth int)
+	var processMoocNode func(node map[string]interface{}, parent, topChapter string, depth int)
+	loadChildren = func(parent, topChapter string, depth int) {
+		if depth > 8 || parent == "" || expanded[parent] {
 			return
 		}
+		expanded[parent] = true
 		q := url.Values{"courseInfoId": {c.infoId}, "courseId": {c.courseId}, "parentId": {parent}}
 		rows, err := s.fetchRows("ai", "course/courseDesign/getCellList", q)
 		if err != nil {
@@ -1003,13 +1309,47 @@ func (s *Icve) cellsMooc(c icveCourse) ([]cell, error) {
 		}
 		for _, raw := range rows {
 			node := core.JObj(raw)
-			ft := core.JStr(node, "fileType")
-			if icveIsContainer(ft) {
-				walk(core.JStr(node, "id"), depth+1)
-			} else {
-				add(node, parent)
+			children := core.JArr(node["children"])
+			if len(children) > 0 {
+				id := core.JStr(node, "id")
+				if id == "" {
+					id = parent
+				}
+				for _, ch := range children {
+					processMoocNode(core.JObj(ch), id, topChapter, depth+1)
+				}
+				continue
 			}
+			ft := core.JStr(node, "fileType")
+			id := core.JStr(node, "id")
+			if icveIsContainer(ft) && id != "" {
+				loadChildren(id, topChapter, depth+1)
+				continue
+			}
+			addCell(node, topChapter)
 		}
+	}
+	processMoocNode = func(node map[string]interface{}, parent, topChapter string, depth int) {
+		if depth > 8 {
+			return
+		}
+		children := core.JArr(node["children"])
+		id := core.JStr(node, "id")
+		if len(children) > 0 {
+			if id == "" {
+				id = parent
+			}
+			for _, ch := range children {
+				processMoocNode(core.JObj(ch), id, topChapter, depth+1)
+			}
+			return
+		}
+		ft := core.JStr(node, "fileType")
+		if icveIsContainer(ft) && id != "" {
+			loadChildren(id, topChapter, depth+1)
+			return
+		}
+		addCell(node, topChapter)
 	}
 
 	q := url.Values{"courseInfoId": {c.infoId}, "courseId": {c.courseId}}
@@ -1017,16 +1357,27 @@ func (s *Icve) cellsMooc(c icveCourse) ([]cell, error) {
 	if rootErr == nil && len(roots) > 0 {
 		for _, raw := range roots {
 			node := core.JObj(raw)
+			rootID := core.JStr(node, "id")
 			ft := core.JStr(node, "fileType")
-			if icveIsContainer(ft) {
-				walk(core.JStr(node, "id"), 1)
-			} else {
-				add(node, "0")
+			children := core.JArr(node["children"])
+			if len(children) > 0 {
+				for _, ch := range children {
+					processMoocNode(core.JObj(ch), rootID, rootID, 1)
+				}
+				continue
 			}
+			if icveIsContainer(ft) || c.apiNew {
+				before := len(out)
+				loadChildren(rootID, rootID, 1)
+				if len(out) > before || icveIsContainer(ft) {
+					continue
+				}
+			}
+			addCell(node, rootID)
 		}
 	}
 	if len(out) == 0 {
-		walk("0", 0)
+		loadChildren("0", "0", 0)
 	}
 	if len(out) > 0 {
 		return out, nil
@@ -1114,14 +1465,58 @@ func (s *Icve) cellsResource(c icveCourse) ([]cell, error) {
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
+	out := []cell{}
+	seen := map[string]bool{}
+	addCell := func(node map[string]interface{}, parent string) {
+		cc := s.makeCell(c, node, parent)
+		if cc.sourceId != "" && seen[cc.sourceId] {
+			return
+		}
+		if cc.sourceId != "" {
+			seen[cc.sourceId] = true
+		}
+		out = append(out, cc)
+	}
+
+	// 新版资源库直接返回完整嵌套树。
+	if c.apiNew {
+		qNew := url.Values{"courseInfoId": {c.infoId}}
+		raw, _, err := s.requestRaw("zyk", "GET", "teacher/courseContent/studyDesignList", qNew, nil, true)
+		if err == nil && (icveCode(raw) < 0 || icveCode(raw) == 200) {
+			var consume func(node map[string]interface{}, parent string, depth int)
+			consume = func(node map[string]interface{}, parent string, depth int) {
+				if depth > 8 {
+					return
+				}
+				id := core.JStr(node, "id")
+				ft := core.JStr(node, "fileType")
+				children := core.JArr(node["children"])
+				if len(children) > 0 {
+					for _, ch := range children {
+						consume(core.JObj(ch), id, depth+1)
+					}
+					return
+				}
+				if icveIsContainer(ft) {
+					return
+				}
+				addCell(node, parent)
+			}
+			for _, r := range rowsOf(raw) {
+				consume(core.JObj(r), "", 0)
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+
 	qm := url.Values{"courseInfoId": {c.infoId}}
 	modulesRaw, _, err := s.requestRaw("zyk", "GET", "teacher/courseContent/studyMoudleList", qm, nil, true)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	modules := rowsOf(modulesRaw)
-	out := []cell{}
-	seen := map[string]bool{}
 	var walk func(parent string, level, depth int)
 	walk = func(parent string, level, depth int) {
 		if depth > 8 {
@@ -1137,16 +1532,17 @@ func (s *Icve) cellsResource(c icveCourse) ([]cell, error) {
 		for _, raw := range rows {
 			node := core.JObj(raw)
 			ft := core.JStr(node, "fileType")
+			if children := core.JArr(node["children"]); len(children) > 0 {
+				for _, ch := range children {
+					addCell(core.JObj(ch), core.JStr(node, "id"))
+				}
+				continue
+			}
 			if icveIsContainer(ft) {
 				walk(core.JStr(node, "id"), level+1, depth+1)
 				continue
 			}
-			cc := s.makeCell(c, node, parent)
-			if cc.sourceId != "" && seen[cc.sourceId] {
-				continue
-			}
-			seen[cc.sourceId] = true
-			out = append(out, cc)
+			addCell(node, parent)
 		}
 	}
 	for _, raw := range modules {
@@ -1158,6 +1554,243 @@ func (s *Icve) cellsResource(c icveCourse) ([]cell, error) {
 		walk("0", 1, 0)
 	}
 	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// 课程元数据（时长 / 页数）：新版平台不再允许用 600 秒兜底冒充完成
+
+func icveDurationSeconds(v interface{}) float64 {
+	switch x := v.(type) {
+	case float64:
+		if !math.IsNaN(x) && !math.IsInf(x, 0) && x > 0 {
+			return x
+		}
+	case int:
+		if x > 0 {
+			return float64(x)
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0
+		}
+		if strings.Contains(s, ":") {
+			parts := strings.Split(s, ":")
+			if len(parts) > 3 {
+				return 0
+			}
+			total, mult := 0.0, 1.0
+			for i := len(parts) - 1; i >= 0; i-- {
+				n, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
+				if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+					return 0
+				}
+				total += n * mult
+				mult *= 60
+			}
+			return total
+		}
+		n, err := strconv.ParseFloat(s, 64)
+		if err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func icveFirstDuration(m map[string]interface{}, keys ...string) float64 {
+	for _, k := range keys {
+		if sec := icveDurationSeconds(m[k]); sec > 0 {
+			return sec
+		}
+	}
+	return 0
+}
+
+// icveFileMetadata 解析节点 fileUrl：可能是 JSON 字符串、dict、或直接 URL。
+func icveFileMetadata(node map[string]interface{}) map[string]interface{} {
+	raw, ok := node["fileUrl"]
+	if !ok {
+		return map[string]interface{}{}
+	}
+	if m, ok := raw.(map[string]interface{}); ok {
+		return m
+	}
+	s := strings.TrimSpace(icveScalar(raw))
+	if s == "" {
+		return map[string]interface{}{}
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		return map[string]interface{}{"url": s, "ossOriUrl": s}
+	}
+	if strings.HasPrefix(s, "{") {
+		return core.JObj(core.Parse(s))
+	}
+	return map[string]interface{}{"url": s}
+}
+
+func icvePageCount(m map[string]interface{}) int {
+	for _, k := range []string{"page_count", "pageCount", "pages", "pageNum"} {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		n := int(icveDurationSeconds(v))
+		if n > 0 && float64(n) == icveDurationSeconds(v) {
+			return n
+		}
+	}
+	return 0
+}
+
+func icveMediaKey(node, meta map[string]interface{}) string {
+	for _, k := range []string{"url", "urlShort", "fileUrl", "filePath"} {
+		if m := meta[k]; m != nil {
+			if s, ok := m.(string); ok && strings.TrimSpace(s) != "" && !strings.HasPrefix(s, "http") {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	for _, k := range []string{"urlShort", "filePath"} {
+		if s := core.JStr(node, k); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (s *Icve) stageStatus(key, token string) map[string]interface{} {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	base := s.urcBase
+	if base == "" {
+		base = URC
+	}
+	u := strings.TrimRight(base, "/") + "/" + strings.TrimLeft(key, "/") + "/status?productId=" + icveStageProductID
+	headers := map[string]string{"Accept": "application/json, text/plain, */*"}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+	resp, err := s.http.PostRaw(u, "", "", headers)
+	if err != nil || resp.Status >= 400 {
+		return nil
+	}
+	root := core.JObj(core.Parse(resp.Body))
+	if args := core.JObj(root["args"]); len(args) > 0 {
+		return args
+	}
+	return root
+}
+
+func (s *Icve) spocDocPages(fileURL string) int {
+	fileURL = strings.TrimSpace(fileURL)
+	if fileURL == "" {
+		return 0
+	}
+	q := url.Values{"fileUrl": {fileURL}}
+	raw, _, err := s.requestRaw("zjy2", "GET", "spoc/oss/getUrlPngs", q, nil, true)
+	if err != nil {
+		return 0
+	}
+	if icveCode(raw) >= 0 && icveCode(raw) != 200 {
+		return 0
+	}
+	return len(rowsOf(raw))
+}
+
+func (s *Icve) resourceContent(sourceID string) map[string]interface{} {
+	if strings.TrimSpace(sourceID) == "" {
+		return nil
+	}
+	raw, _, err := s.requestRaw("zyk", "GET", "teacher/courseContent/"+url.PathEscape(sourceID), nil, nil, true)
+	if err != nil {
+		return nil
+	}
+	data := icveObjectData(raw)
+	if len(data) == 0 {
+		return nil
+	}
+	return data
+}
+
+// resolveCellTotal 读取平台真实时长/页数；新版元数据缺失时返回错误而不是猜 600 秒。
+func (s *Icve) resolveCellTotal(c cell) (float64, error) {
+	if !c.apiNew {
+		return c.total, nil
+	}
+	ft := strings.ToLower(strings.TrimSpace(c.fileType))
+	if icveIsImage(ft) {
+		return 1, nil
+	}
+	node := c.raw
+	meta := icveFileMetadata(node)
+	if c.kind == icveResource {
+		if extra := s.resourceContent(c.sourceId); len(extra) > 0 {
+			if node == nil {
+				node = map[string]interface{}{}
+			}
+			for k, v := range extra {
+				if _, exists := node[k]; !exists {
+					node[k] = v
+				}
+			}
+			if fm := icveFileMetadata(extra); len(fm) > 0 {
+				for k, v := range fm {
+					if _, exists := meta[k]; !exists {
+						meta[k] = v
+					}
+				}
+			}
+		}
+	}
+	if icveIsVideo(ft) {
+		sec := icveFirstDuration(node, "duration", "videoTime", "audioTime")
+		if sec <= 0 {
+			sec = icveFirstDuration(meta, "duration", "videoTime", "audioTime")
+		}
+		if sec <= 0 {
+			if key := icveMediaKey(node, meta); key != "" {
+				tok := s.token
+				if c.kind == icveResource {
+					tok = s.zykToken
+				} else if c.kind == icveMooc {
+					tok = s.aiToken
+				}
+				if args := s.stageStatus(key, tok); len(args) > 0 {
+					sec = icveFirstDuration(args, "duration", "videoTime", "audioTime")
+				}
+			}
+		}
+		if sec <= 0 && c.fileURL != "" {
+			sec = s.videoDuration(c.fileURL)
+		}
+		if sec > 0 {
+			return icveRound2(sec * s.factor()), nil
+		}
+		return 0, fmt.Errorf("平台未提供有效的音视频时长，等待元数据就绪后重试")
+	}
+	// 文档 / 图片 / 图文
+	pages := icvePageCount(node)
+	if pages <= 0 {
+		pages = icvePageCount(meta)
+	}
+	if pages <= 0 && c.kind == icveSpoc {
+		fileURL := core.JStr(meta, "url")
+		if fileURL == "" {
+			fileURL = c.fileURL
+		}
+		pages = s.spocDocPages(fileURL)
+	}
+	if pages > 0 {
+		return float64(pages), nil
+	}
+	if c.kind == icveSpoc {
+		return 0, fmt.Errorf("文档页数未知或课件尚未转换完成")
+	}
+	// 新版 AI/资源库对未知文档页数按 1 计。
+	return 1, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,21 +1876,44 @@ func icveEncryptParam(record map[string]interface{}, token string) (map[string]i
 	if token == "" {
 		return nil, fmt.Errorf("没有 token，无法加密心跳")
 	}
+	b64, err := icveAESBase64(record, icveAESKey(token))
+	if err != nil {
+		return nil, err
+	}
+	b64 = strings.ReplaceAll(b64, "%", "%25")
+	b64 = strings.ReplaceAll(b64, "+", "%2B")
+	return map[string]interface{}{"param": b64}, nil
+}
+
+// icveEncryptParamNew 新版 zjy-work-answer 使用 urllib.parse.quote(base64)：额外编码 '='。
+func icveEncryptParamNew(record map[string]interface{}, token string) (map[string]interface{}, error) {
+	if token == "" {
+		return nil, fmt.Errorf("没有 token，无法加密心跳")
+	}
+	b64, err := icveAESBase64(record, icveAESKey(token))
+	if err != nil {
+		return nil, err
+	}
+	b64 = strings.ReplaceAll(b64, "%", "%25")
+	b64 = strings.ReplaceAll(b64, "+", "%2B")
+	b64 = strings.ReplaceAll(b64, "=", "%3D")
+	return map[string]interface{}{"param": b64}, nil
+}
+
+// icveAESBase64 AES-128-ECB + PKCS7 + Base64（不做外层百分号转义）。
+func icveAESBase64(record map[string]interface{}, key []byte) (string, error) {
 	plain := []byte(icvePyJSON(record))
 	padLen := aes.BlockSize - len(plain)%aes.BlockSize
 	padded := append(append([]byte{}, plain...), bytes.Repeat([]byte{byte(padLen)}, padLen)...)
-	block, err := aes.NewCipher(icveAESKey(token))
+	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	enc := make([]byte, len(padded))
 	for i := 0; i < len(padded); i += aes.BlockSize {
 		block.Encrypt(enc[i:i+aes.BlockSize], padded[i:i+aes.BlockSize])
 	}
-	b64 := base64.StdEncoding.EncodeToString(enc)
-	b64 = strings.ReplaceAll(b64, "%", "%25")
-	b64 = strings.ReplaceAll(b64, "+", "%2B")
-	return map[string]interface{}{"param": b64}, nil
+	return base64.StdEncoding.EncodeToString(enc), nil
 }
 
 func (s *Icve) spocBeat(c cell, pos float64) bool {
@@ -1286,6 +1942,54 @@ func (s *Icve) spocBeat(c cell, pos float64) bool {
 		return false
 	}
 	raw, _, err := s.requestRaw("zjy2", "POST", "spoc/studyRecord", nil, body, true)
+	if err != nil {
+		s.setLastError(err.Error())
+		return false
+	}
+	if icveCode(raw) == 200 {
+		return true
+	}
+	msg := icveMsg(raw)
+	if msg == "" {
+		msg = fmt.Sprintf("SPOC 心跳返回 code=%d", icveCode(raw))
+	}
+	s.setLastError(msg)
+	return false
+}
+
+// spocBeatNew 新版 SPOC 保存：一次提交真实总量，AES 字段为最新版 zjy 的 7 个字段。
+func (s *Icve) spocBeatNew(c cell) bool {
+	if s.token == "" {
+		s.setLastError("没有 token，无法加密心跳")
+		return false
+	}
+	total := icveRound2(c.total)
+	if total <= 0 {
+		total = 1
+	}
+	studyTime := int(math.Ceil(total)) + 12
+	record := map[string]interface{}{
+		"courseInfoId": c.infoId,
+		"classId":      c.classId,
+		"studyTime":    studyTime,
+		"sourceId":     c.sourceId,
+		"totalNum":     total,
+		"actualNum":    total,
+		"lastNum":      total,
+	}
+	if c.fast {
+		record["type"] = 1
+	}
+	body, err := icveEncryptParamNew(record, s.token)
+	if err != nil {
+		s.setLastError(err.Error())
+		return false
+	}
+	path := "spoc/studyRecord"
+	if c.fast {
+		path = "spoc/fast/course/study"
+	}
+	raw, _, err := s.requestRaw("zjy2", "POST", path, nil, body, true)
 	if err != nil {
 		s.setLastError(err.Error())
 		return false
@@ -1369,6 +2073,49 @@ func (s *Icve) moocBeat(c cell, pos float64) bool {
 	return false
 }
 
+// moocBeatNew 新版 AI 学院保存：Authorization 使用 AI 域自己的 token，parentId 为顶层章节。
+func (s *Icve) moocBeatNew(c cell) bool {
+	if !s.ensureAI() {
+		return false
+	}
+	total := icveRound2(c.total)
+	if total <= 0 {
+		total = 1
+	}
+	if icveIsImage(c.fileType) {
+		total = 1
+	}
+	studySeconds := total
+	if icveIsVideo(c.fileType) {
+		// 快速模式只记录真实运行时间；完成度由 actual/last/total 表达，时长口径留给平台读回核对。
+		studySeconds = 1
+	}
+	record := map[string]interface{}{
+		"courseId":      c.courseId,
+		"courseInfoId":  c.infoId,
+		"parentId":      c.parentId,
+		"sourceId":      c.sourceId,
+		"actualNum":     total,
+		"lastNum":       total,
+		"totalNum":      total,
+		"studyDuration": icveRound2(studySeconds),
+	}
+	raw, _, err := s.requestRaw("ai", "POST", "course/studyRecord", nil, record, true)
+	if err != nil {
+		s.setLastError(err.Error())
+		return false
+	}
+	if icveCode(raw) == 200 {
+		return true
+	}
+	msg := icveMsg(raw)
+	if msg == "" {
+		msg = fmt.Sprintf("MOOC 心跳返回 code=%d", icveCode(raw))
+	}
+	s.setLastError(msg)
+	return false
+}
+
 func (s *Icve) zykBeat(c cell, pos float64) bool {
 	if !s.ensureZyk() {
 		return false
@@ -1407,6 +2154,52 @@ func (s *Icve) zykBeat(c cell, pos float64) bool {
 	return false
 }
 
+// zykBeatNew 新版资源库：PUT /teacher/studyRecord（无尾斜杠），正文是固定密钥 AES 加密后的原始 Base64。
+func (s *Icve) zykBeatNew(c cell) bool {
+	if !s.ensureZyk() {
+		return false
+	}
+	total := icveRound2(c.total)
+	if total <= 0 || icveIsImage(c.fileType) {
+		total = 1
+	}
+	studentID := s.zykStuID
+	if studentID == "" {
+		studentID = s.stuID
+	}
+	payload := map[string]interface{}{
+		"courseInfoId": c.infoId,
+		"id":           nil,
+		"parentId":     c.parentId,
+		"studyTime":    total,
+		"sourceId":     c.sourceId,
+		"studentId":    studentID,
+		"actualNum":    total,
+		"lastNum":      total,
+		"totalNum":     total,
+	}
+	raw64, err := icveAESBase64(payload, []byte(icveZykAESKey))
+	if err != nil {
+		s.setLastError(err.Error())
+		return false
+	}
+	raw, _, err := s.requestRawPut("zyk", "teacher/studyRecord", raw64, "")
+	if err != nil {
+		s.setLastError(err.Error())
+		return false
+	}
+	code := icveCode(raw)
+	if code == 200 || code == 0 {
+		return true
+	}
+	msg := icveMsg(raw)
+	if msg == "" {
+		msg = fmt.Sprintf("资源库心跳返回 code=%d", code)
+	}
+	s.setLastError(msg)
+	return false
+}
+
 func (s *Icve) zykFlush(infoID string) {
 	if infoID == "" || !s.ensureZyk() {
 		return
@@ -1426,6 +2219,17 @@ func (s *Icve) spocProgress(c cell) (float64, float64, error) {
 }
 
 func (s *Icve) beat(c cell, pos float64) bool {
+	if c.apiNew {
+		// 新版为一次性完整申报（c.total 已由 resolveCellTotal 更新）。
+		switch c.kind {
+		case icveSpoc:
+			return s.spocBeatNew(c)
+		case icveMooc:
+			return s.moocBeatNew(c)
+		case icveResource:
+			return s.zykBeatNew(c)
+		}
+	}
 	switch c.kind {
 	case icveSpoc:
 		return s.spocBeat(c, pos)
@@ -1526,6 +2330,9 @@ func (s *Icve) courseFromRow(row core.CourseRow, lookup *[]icveCourse, loaded *b
 	cid := strings.TrimSpace(ex["courseId"])
 	info := strings.TrimSpace(ex["infoId"])
 	classID := strings.TrimSpace(ex["classId"])
+	apiNew := ex["api"] == "new"
+	fast := ex["fast"] == "1"
+	startTime := ex["startTime"]
 	if kind == "" {
 		for _, k := range []string{icveSpoc, icveMooc, icveResource} {
 			if strings.HasPrefix(row.Key, k+":") {
@@ -1574,6 +2381,7 @@ func (s *Icve) courseFromRow(row core.CourseRow, lookup *[]icveCourse, loaded *b
 	}
 	return icveCourse{
 		kind: kind, name: row.Name, courseId: cid, infoId: info, classId: classID,
+		apiNew: apiNew, fast: fast, startTime: startTime,
 	}
 }
 
@@ -1602,6 +2410,29 @@ func (s *Icve) planForCell(c cell) []float64 {
 }
 
 func (s *Icve) brushCell(c cell, onBeat func(done, total int)) (bool, error) {
+	if c.apiNew {
+		// 新版平台一次提交完整进度；超时不盲目重复请求，避免服务端已入账后重复累计时长。
+		if onBeat != nil {
+			onBeat(0, 1)
+		}
+		if !s.beat(c, c.total) {
+			msg := s.lastError
+			if msg == "" {
+				msg = "心跳被拒"
+			}
+			return false, fmt.Errorf("%s（%s）", msg, c.name)
+		}
+		if onBeat != nil {
+			onBeat(1, 1)
+		}
+		if c.kind == icveSpoc {
+			// 新版 zjy 保存接口成功即提交成功；旧路径仍用 getStudyCellInfo 回读。
+			if _, speed, err := s.spocProgress(c); err == nil && speed > 0 && speed < 99.0 {
+				return false, fmt.Errorf("回读进度只有 %.0f%%（%s）", speed, c.name)
+			}
+		}
+		return true, nil
+	}
 	plan := s.planForCell(c)
 	n := len(plan)
 	for i, pos := range plan {
@@ -1677,8 +2508,16 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 		}
 		doneInCourse := 0
 		for _, c := range pending {
-			// 树里没时长时，尝试 Range 读视频头量真实时长；失败保留 600 秒兜底。
-			if !c.image && !c.durKnown && c.fileURL != "" {
+			if c.apiNew {
+				total, err := s.resolveCellTotal(c)
+				if err != nil {
+					failures = append(failures, fmt.Errorf("%s 课件 %s：%w", row.Name, c.name, err))
+					continue
+				}
+				c.total = total
+				c.durKnown = true
+			} else if !c.image && !c.durKnown && c.fileURL != "" {
+				// 旧版树里没时长时，尝试 Range 读视频头；失败保留 600 秒兜底。
 				if sec := s.videoDuration(c.fileURL); sec > 1 {
 					c.total = icveRound2(sec * s.factor())
 					c.durKnown = true
@@ -1715,7 +2554,7 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 					fmt.Sprintf("已完成 %s（%d/%d）", cellName, doneInCourse, len(pending)))
 			}
 		}
-		if course.kind == icveResource {
+		if course.kind == icveResource && !course.apiNew {
 			s.zykFlush(course.infoId)
 		}
 	}
