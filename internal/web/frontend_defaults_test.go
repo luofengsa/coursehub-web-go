@@ -124,6 +124,29 @@ func TestTaskQueueCardsAndTabsStyles(t *testing.T) {
 	}
 }
 
+func TestFrontendFaviconIsLinkedAndEmbedded(t *testing.T) {
+	front, err := Frontend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := fs.ReadFile(front, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(index)
+	if !strings.Contains(html, `rel="icon"`) || !strings.Contains(html, `/favicon.svg`) {
+		t.Fatal("index.html 缺少 favicon link")
+	}
+	icon, err := fs.ReadFile(front, "favicon.svg")
+	if err != nil {
+		t.Fatalf("favicon.svg 未被 go:embed 嵌入: %v", err)
+	}
+	svg := string(icon)
+	if !strings.Contains(svg, "<svg") || !strings.Contains(svg, "linearGradient") || !strings.Contains(svg, "</svg>") {
+		t.Fatal("favicon.svg 内容不完整")
+	}
+}
+
 func TestMobileUIResponsiveStyles(t *testing.T) {
 	front, err := Frontend()
 	if err != nil {
