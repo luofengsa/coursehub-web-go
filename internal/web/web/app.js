@@ -502,6 +502,7 @@ function renderCourseBody(){
   loadCourses(true);
 }
 let COURSE_ROWS=[];
+let COURSE_TASKPOINTS=[];
 let _courseLoadSeq=0; // 防竞态：丢弃过期的异步加载结果
 let SHOW_EMPTY_COURSES=false; // 无视频任务课程默认隐藏，点「显示无任务课程」才显示
 async function loadCourses(cached){
@@ -517,12 +518,14 @@ async function loadCourses(cached){
   // 默认始终带章节进度（deep=1），无需用户勾选。
   let url=`/api/courses?platform=${plat}&deep=1`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
-  let d;
-  try{ d=await api(url); }catch(e){ if(seq!==_courseLoadSeq)return; list.innerHTML=`<div class="empty">加载失败：${esc(e.message||'网络错误')}</div>`; return; }
+  let tpUrl=`/api/course/taskpoints?cached=${cached?'1':'0'}`+(acc?`&account=${encodeURIComponent(acc)}`:'');
+  let d, tpd={items:[],count:0};
+  try{ [d,tpd]=await Promise.all([api(url),api(tpUrl).catch(()=>({items:[],count:0}))]); }catch(e){ if(seq!==_courseLoadSeq)return; list.innerHTML=`<div class="empty">加载失败：${esc(e.message||'网络错误')}</div>`; return; }
   if(seq!==_courseLoadSeq) return; // 已有更新的加载，丢弃本次结果
   if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
   if(d.error){ list.innerHTML=`<div class="empty">加载失败：${esc(d.message||d.error)}</div>`; return; }
   COURSE_ROWS=d.courses||[];
+  COURSE_TASKPOINTS=Array.isArray(tpd.items)?tpd.items:[];
   renderCoursesLocal();
 }
 // 可勾选刷课：除"明确全部完成"(total>0 且 done>=total)外都可选。
@@ -531,6 +534,15 @@ async function loadCourses(cached){
 function brushable(r){ return !(Number(r.total)>0 && Number(r.done)>=Number(r.total)); }
 // 无视频任务课程：total=0 或状态为「无视频任务」；默认不显示。
 function isNoTaskCourse(r){ return Number(r.total)===0 || String(r.status||'').includes('无视频任务'); }
+function courseOwner(r){ return r.account||pageAcc('courses')||''; }
+function tpCourseKey(tp){ return String(tp.courseKey||(tp.extra&&tp.extra.courseId)||''); }
+function taskpointsForCourse(r){
+  const owner=courseOwner(r), key=String(r.key||'');
+  return (COURSE_TASKPOINTS||[]).filter(tp=>tpCourseKey(tp)===key && (!tp.account || tp.account===owner));
+}
+function tpCategoryLabel(cat){ return cat==='teacher'?'老师布置':cat==='other'?'其他内容':'老师布置'; }
+function isTaskPointHomework(r){ return r && r.platform==='chaoxing' && (r.category==='taskpoint' || String(r.key||'').startsWith('cx:')); }
+function hwCategory(r){ if(!r) return 'teacher'; if(r.category) return r.category; if(String(r.key||'').startsWith('cx:')) return 'taskpoint'; if(String(r.key||'').startsWith('cxhw:')) return 'teacher'; if(r.platform==='icve') return 'other'; return 'teacher'; }
 function toggleEmptyCourses(){
   SHOW_EMPTY_COURSES=!SHOW_EMPTY_COURSES;
   const b=$('cShowEmptyBtn'); if(b) b.textContent=SHOW_EMPTY_COURSES?'隐藏无任务课程':'显示无任务课程';
@@ -555,10 +567,10 @@ function renderCoursesLocal(){
   const allAccounts=pageAcc('courses')==='';
   // 每项带 COURSE_ROWS 索引，全部账号下不同账号同 key 也不串位。
   const indexed=rows.map(r=>({r,idx:COURSE_ROWS.indexOf(r)}));
-  const courseRow=it=>{const r=it.r; const can=brushable(r); return `<tr><td class="cck" data-label="">${can?`<input type="checkbox" class="cchk" aria-label="选择课程" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td class="cname" data-label="课程">${esc(r.name)}</td><td data-label="平台"><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
+  const courseRow=it=>{const r=it.r; const can=brushable(r); const tps=taskpointsForCourse(r); return `<tr><td class="cck" data-label="">${can?`<input type="checkbox" class="cchk" aria-label="选择课程" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td class="cname" data-label="课程">${esc(r.name)}${tps.length?` <span class="tag hi" title="属于课程章节任务点，独立统计，不重复计入章节进度">任务点作业 ${tps.length}</span>`:''}</td><td data-label="平台"><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
     <td class="cprog" data-label="进度"><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
     <td data-label="状态"><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td class="cact">${can?`<button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)},${js(r.account||'')})">刷课</button>`:''}</td></tr>`;};
+    <td class="cact"><div class="row wrap" style="gap:5px">${can?`<button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)},${js(r.account||'')})">刷课</button>`:''}${tps.length?`<button class="btn sm" onclick="queueCourseTaskpoints(${js(r.platform)},${js(r.key)},${js(courseOwner(r))},${js(r.name)})">答任务点</button>`:''}</div></td></tr>`;};
   const table=items=>`<table class="courseTable"><thead><tr><th>${items.some(it=>brushable(it.r))?'<input type="checkbox" aria-label="全选本课程" onchange="this.closest(\'table\').querySelectorAll(\'.cchk\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>${items.map(courseRow).join('')}</tbody></table>`;
   let body;
   if(allAccounts){
@@ -573,8 +585,50 @@ function renderCoursesLocal(){
   } else {
     body=table(indexed);
   }
-  $('cList').innerHTML=batchBtn+body;
+  $('cList').innerHTML=batchBtn+body+renderCourseTaskPointPanel();
   updateFabCount();
+}
+function renderCourseTaskPointPanel(){
+  const tps=COURSE_TASKPOINTS||[];
+  if(!tps.length) return '';
+  const rows=tps.map((tp,i)=>{
+    const owner=tp.account||pageAcc('courses')||'';
+    const who=tp.accountName?`${tp.accountName} · `:'';
+    return `<tr><td><input type="checkbox" class="tchk" value="${i}" ${tp.platform==='zhs'?'disabled':''}></td><td>${esc(who)}${esc(tp.course||'')}</td><td>${esc(tp.name||'')}</td><td><span class="tag">${esc(tp.state||'待完成')}</span></td></tr>`;
+  }).join('');
+  return `<details class="card" style="margin-top:14px" ${tps.length<=12?'open':''}>
+    <summary style="cursor:pointer"><b>📝 刷课任务点作业（题库 / AI 自动答题）</b> <span class="tag hi">${tps.length} 项待答</span></summary>
+    <div class="small muted" style="margin:8px 0">这类题目属于课程章节任务点（如章节测验/章节检测），只在这里显示，不计入「老师布置的作业」，也不重复计入上方章节完成数。刷课时会自动作答；也可单独勾选后自动答题（题库→手动题库→AI题库→AI实时）。</div>
+    <div class="row wrap" style="gap:6px;margin-bottom:8px">
+      <button class="btn sm" onclick="selectAllTaskPoints(true)">全选</button>
+      <button class="btn sm" onclick="selectAllTaskPoints(false)">清空</button>
+      <button class="btn sm primary" onclick="queueSelectedTaskpoints()">▶ 自动答所选任务点作业</button>
+    </div>
+    <div style="max-height:340px;overflow:auto"><table><thead><tr><th></th><th>账号 / 课程</th><th>任务点作业</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </details>`;
+}
+function selectAllTaskPoints(all){ document.querySelectorAll('.tchk').forEach(c=>{ if(!c.disabled) c.checked=!!all; }); }
+async function queueTaskpoints(items){
+  if(!items||!items.length){ toast('请先勾选任务点作业'); return; }
+  const byAcc=Object.create(null);
+  items.forEach(tp=>{ const acc=tp.account||pageAcc('courses')||''; (byAcc[acc]=byAcc[acc]||[]).push(tp); });
+  let ok=0, errs=[];
+  for(const [acc,list] of Object.entries(byAcc)){
+    const keys=list.map(x=>x.key);
+    const payload=list.map(x=>({key:x.key,name:x.name,state:x.state,course:x.course,platform:'chaoxing',extra:x.extra||{}}));
+    const d=await post('/api/tasks/submit',{action:'doTaskPointHomework',platform:'chaoxing',account:acc,name:'任务点作业 '+keys.length+' 项'+(acc?' · '+acc:''),keys,items:payload});
+    if(d&&d.task_id) ok++; else errs.push((d&&(d.error||d.message))||'提交失败');
+  }
+  if(ok){ toast(`已加入任务点作业队列 ${ok} 个任务`+(errs.length?'；'+errs.length+' 个失败':'')); go('tasks'); }
+  else toast(errs[0]||'任务点作业提交失败');
+}
+function queueCourseTaskpoints(platform,key,account,name){
+  const items=(COURSE_TASKPOINTS||[]).filter(tp=>tpCourseKey(tp)===String(key) && (!tp.account || tp.account===(account||pageAcc('courses')||'')));
+  queueTaskpoints(items);
+}
+function queueSelectedTaskpoints(){
+  const items=[...document.querySelectorAll('.tchk:checked')].map(c=>COURSE_TASKPOINTS[Number(c.value)]).filter(Boolean);
+  queueTaskpoints(items);
 }
 async function queueBrush(plat,key,name,account){
   // 全部账号视图下每行带自己的 account，优先用它，避免刷错账号。
@@ -609,6 +663,7 @@ function renderHomeworkBody(){
   const plat=getFilter('hPlat',''), undone=getFilter('hUndone','1');
   $('hBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="hPlat" onchange="saveFilter('hPlat',this.value)">${platOptions(plat)}</select>
+    <select id="hKind" onchange="renderHomework()" title="作业分类"><option value="all">老师布置 + 其他内容</option><option value="teacher">老师布置的作业</option><option value="other">其他内容</option></select>
     <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="saveFilter('hUndone',this.checked?'1':'0');renderHomework()"> 只看未完成</label>
     <button class="btn primary" id="hScanBtn" onclick="loadHomework(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn" id="hCacheBtn" onclick="loadHomework(true)">读缓存</button>
@@ -627,13 +682,14 @@ async function loadHomework(cached){
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   const d=await api(url);
   if(btn){btn.disabled=false;btn.textContent=cached?'读缓存':'重新扫描';}
-  HW_ROWS=d.items||[];
+  // 学习通章节任务点作业归课程界面，作业页只保留老师布置的作业或其他内容（兼容旧缓存里的 cx: 记录）
+  HW_ROWS=(d.items||[]).filter(r=>!isTaskPointHomework(r));
   renderHomework();
 }
-// 可本地作答：智慧树/知到作业 + 学习通课程作业（cxhw:，章节检测 cx: 走刷课流程）。
+// 可本地作答：智慧树/知到作业 + 学习通老师布置的课程作业（cxhw:）；章节任务点作业在课程界面作答。
 function isHwSelectable(r){
   if(r.platform==='zhs') return true;
-  if(r.platform==='chaoxing') return String(r.key||'').startsWith('cxhw:') || String(r.key||'').startsWith('cx:');
+  if(r.platform==='chaoxing') return String(r.key||'').startsWith('cxhw:');
   return false;
 }
 function toggleHwGroup(gkey){
@@ -642,7 +698,9 @@ function toggleHwGroup(gkey){
   renderHomework();
 }
 function renderHomework(){
-  let rows=HW_ROWS.slice();
+  let rows=HW_ROWS.slice().filter(r=>!isTaskPointHomework(r));
+  const kind=$('hKind')?$('hKind').value:'all';
+  if(kind!=='all') rows=rows.filter(r=>hwCategory(r)===kind);
   if($('hUndone').checked) rows=rows.filter(r=>!(r.state&&(r.state.includes('已完成')||r.state.includes('已提交'))));
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
@@ -655,7 +713,7 @@ function renderHomework(){
     return tag+esc(clean);
   };
   const hwTable=items=>`<table><thead><tr><th>${items.some(it=>isHwSelectable(it.r))?'<input type="checkbox" aria-label="全选" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked);updateFabCount()">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-    ${items.map(it=>{const r=it.r; return `<tr><td>${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)}${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`;}).join('')}
+    ${items.map(it=>{const r=it.r; const cat=hwCategory(r); return `<tr><td>${isHwSelectable(r)?`<input type="checkbox" class="hck" aria-label="选择作业" value="${it.idx}" onchange="updateFabCount()">`:''}</td><td>${esc(r.name)} <span class="tag ${cat==='other'?'':'hi'}" title="作业分类">${tpCategoryLabel(cat)}</span>${r.platform==='chaoxing'&&!isHwSelectable(r)?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`;}).join('')}
   </tbody></table>`;
   // 每项带 HW_ROWS 中的索引，避免全部账号下不同账号同 key 串位。
   const indexed=rows.map(r=>({r,idx:HW_ROWS.indexOf(r)}));
@@ -721,7 +779,7 @@ const TASK_STATUS_META={
   failed:{label:'失败',cls:'failed'},
   cancelled:{label:'已取消',cls:'cancelled'},
 };
-const TASK_ACTION_LABEL={brush:'刷课',doHomework:'作业',redoHomework:'重做作业'};
+const TASK_ACTION_LABEL={brush:'刷课',doHomework:'作业',redoHomework:'重做作业',doTaskPointHomework:'任务点作业'};
 const TASK_PLATFORM_LABEL={zhs:'智慧树/知到',icve:'智慧职教',chaoxing:'学习通'};
 function taskStatusInfo(status){
   const s=String(status||'');
@@ -766,7 +824,7 @@ function taskCardHTML(t){
   const platText=TASK_PLATFORM_LABEL[plat]||plat;
   const typeKey=String(t.type||t.action||'');
   const typeText=TASK_ACTION_LABEL[typeKey]||typeKey||'任务';
-  const typeIcon=typeKey==='doHomework'||typeKey==='redoHomework'?'📝':'📚';
+  const typeIcon=typeKey==='doHomework'||typeKey==='redoHomework'||typeKey==='doTaskPointHomework'?'📝':'📚';
   const fallbackMsg={running:'正在执行任务…',queued:'等待空闲通道调度',done:'任务已完成',failed:'任务执行失败，请查看日志',cancelled:'任务已取消'}[st]||'';
   const msg=String(t.message||'')||fallbackMsg;
   const acc=taskAccountLabel(t.account);
@@ -1894,7 +1952,7 @@ async function fetchAIModels(){
 }
 async function saveCfg(){
   const items=[...document.querySelectorAll('#cfgList [data-k]')].map(el=>({section:el.dataset.s,key:el.dataset.k,value:el.type==='checkbox'?(el.checked?'true':'false'):el.value}));
-  const d=await post('/api/config/save',{items}); toast(d.ok?`已保存 ${d.count} 项`:'保存失败');
+  const d=await post('/api/config/save',{items}); toast(d.ok?`已保存 ${d.count} 项 · 运行中任务已实时生效`:'保存失败');
 }
 // 通用信息弹窗（替代 confirm/toast，确保一定有可见反馈）。
 function showInfoModal(title, html){

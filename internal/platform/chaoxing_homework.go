@@ -16,8 +16,19 @@ import (
 
 // ---------- 作业扫描 ----------
 
-// ScanHomework 扫描章节里未完成的 workid 任务点。
+// ScanHomework 扫描老师布置的课程作业（课程「作业」标签页）。
 func (s *Chaoxing) ScanHomework() []core.HomeworkItem {
+	s.reloadCookies()
+	rows, err := s.Courses(false)
+	if err != nil {
+		return []core.HomeworkItem{}
+	}
+	return s.scanCourseHomework(rows)
+}
+
+// ScanTaskPointHomework 扫描课程章节内未完成的 workid 任务点作业（章节测验/章节检测）。
+// 这类内容属于刷课任务点，展示在课程界面，不属于老师布置作业。
+func (s *Chaoxing) ScanTaskPointHomework() []core.HomeworkItem {
 	out := []core.HomeworkItem{}
 	s.reloadCookies()
 	rows, err := s.Courses(false)
@@ -37,6 +48,9 @@ func (s *Chaoxing) ScanHomework() []core.HomeworkItem {
 			if !reCurID.MatchString(li) || !strings.Contains(li, "knowledgeJobCount") {
 				continue
 			}
+			if chapterFinished(li) || chapterHasNoTasks(li) {
+				continue
+			}
 			knowID := checkboxValue(li)
 			if knowID == "" {
 				continue
@@ -50,6 +64,7 @@ func (s *Chaoxing) ScanHomework() []core.HomeworkItem {
 				out = append(out, core.HomeworkItem{
 					Platform: "chaoxing", Course: row.Name, Name: title + " · " + hw.Title,
 					State: "待完成", Key: "cx:" + info.CourseID + ":" + knowID + ":" + hw.Title,
+					Category:    "taskpoint",
 					CourseIndex: ci + 1,
 					Extra: map[string]string{
 						"courseId": info.CourseID, "clazzId": info.ClazzID, "cpi": info.CPI,
@@ -60,8 +75,6 @@ func (s *Chaoxing) ScanHomework() []core.HomeworkItem {
 			}
 		}
 	}
-	// 课程「作业」标签页（workEnc → mooc2/work/list）
-	out = append(out, s.scanCourseHomework(rows)...)
 	return out
 }
 
@@ -140,7 +153,7 @@ func (s *Chaoxing) scanCourseHomework(rows []core.CourseRow) []core.HomeworkItem
 			extra := map[string]string{"workId": workID, "answerId": answerID, "enc": enc,
 				"url": data, "courseId": info.CourseID, "clazzId": info.ClazzID, "cpi": realCpi}
 			out = append(out, core.HomeworkItem{Platform: "chaoxing", Course: row.Name, Name: title,
-				State: state, Key: "cxhw:" + info.CourseID + ":" + workID, CourseIndex: ci + 1, Extra: extra})
+				State: state, Key: "cxhw:" + info.CourseID + ":" + workID, Category: "teacher", CourseIndex: ci + 1, Extra: extra})
 		}
 	}
 	return out

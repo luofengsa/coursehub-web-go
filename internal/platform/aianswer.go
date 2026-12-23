@@ -22,6 +22,8 @@ import (
 // AiAnswerClient OpenAI 兼容答题——对标 XueXiTong-Plus api/answer.py 的 AI 类。
 // 固定 system prompt + 题型规则 + {"Answer":[...]}；批量提问、主备 failover、限流、反馈重做。
 type AiAnswerClient struct {
+	cfg          *core.Config
+	cfgMu        sync.RWMutex // 保护设置热更新：Refresh 写，AI 请求读
 	providers    []aiProvider
 	enabled      bool
 	batch        int
@@ -74,16 +76,26 @@ func aiRule(code string) string {
 
 func NewAiAnswerClient(cfg *core.Config, log func(string, string)) *AiAnswerClient {
 	a := &AiAnswerClient{
-		batch:        maxI(1, minI(10, cfg.GetInt("ai_answer", "batch", 5))),
-		minInterval:  time.Duration(maxI(0, cfg.GetInt("ai_answer", "min_interval", 3))) * time.Second,
-		queryDelay:   time.Duration(maxI(0, cfg.GetInt("ai_answer", "query_delay", 0))) * time.Second,
-		verifyRounds: maxI(0, minI(5, cfg.GetInt("ai_answer", "verify_rounds", 2))),
-		log:          log,
-		client:       &http.Client{Timeout: 120 * time.Second},
+		cfg: cfg, log: log, client: &http.Client{Timeout: 120 * time.Second},
 	}
+	a.reloadLocked()
+	return a
+}
+
+// reloadLocked 从配置重读 AI 服务商/开关/批量/间隔（调用方持有 cfgMu 或不对外发布）。
+func (a *AiAnswerClient) reloadLocked() {
+	cfg := a.cfg
+	if cfg == nil {
+		return
+	}
+	providers := []aiProvider{}
+	a.batch = maxI(1, minI(10, cfg.GetInt("ai_answer", "batch", 5)))
+	a.minInterval = time.Duration(maxI(0, cfg.GetInt("ai_answer", "min_interval", 3))) * time.Second
+	a.queryDelay = time.Duration(maxI(0, cfg.GetInt("ai_answer", "query_delay", 0))) * time.Second
+	a.verifyRounds = maxI(0, minI(5, cfg.GetInt("ai_answer", "verify_rounds", 2)))
 	ep, key, model := strings.TrimRight(cfg.Get("ai_answer", "endpoint"), "/"), cfg.Get("ai_answer", "key"), cfg.Get("ai_answer", "model")
 	if ep != "" && model != "" {
-		a.providers = append(a.providers, aiProvider{ep, key, model})
+		providers = append(providers, aiProvider{ep, key, model})
 	}
 	// 备用服务商 JSON
 	var backups []map[string]interface{}
@@ -91,14 +103,25 @@ func NewAiAnswerClient(cfg *core.Config, log func(string, string)) *AiAnswerClie
 	for _, m := range backups {
 		bp, bm := strings.TrimRight(fmt.Sprint(m["endpoint"]), "/"), fmt.Sprint(m["model"])
 		if bp != "" && bp != "<nil>" && bm != "" && bm != "<nil>" {
-			a.providers = append(a.providers, aiProvider{bp, fmt.Sprint(m["key"]), bm})
-			if len(a.providers) > 8 {
+			providers = append(providers, aiProvider{bp, fmt.Sprint(m["key"]), bm})
+			if len(providers) > 8 {
 				break
 			}
 		}
 	}
+	a.providers = providers
 	a.enabled = cfg.GetBool("ai_answer", "enabled", false) && len(a.providers) > 0
-	return a
+}
+
+// RefreshFromConfig 设置保存后热更新：下一轮 AI 请求立即使用新服务商/开关/限速，
+// 不需重启服务或重跑任务。等待正在进行的单次 AI 请求结束后再切换，避免数据竞态。
+func (a *AiAnswerClient) RefreshFromConfig() {
+	if a == nil || a.cfg == nil {
+		return
+	}
+	a.cfgMu.Lock()
+	a.reloadLocked()
+	a.cfgMu.Unlock()
 }
 func orDefault(s, d string) string {
 	if strings.TrimSpace(s) == "" {
@@ -124,7 +147,11 @@ func aiBankKey(title string, options []string) string {
 	return strings.TrimSpace(title)
 }
 
-func (a *AiAnswerClient) Available() bool { return a.enabled }
+func (a *AiAnswerClient) Available() bool {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	return a.enabled
+}
 
 // SetFeedback 带锁写（feedback 全局共享，多任务并发做作业时避免 data race）。
 func (a *AiAnswerClient) SetFeedback(f string) {
@@ -155,6 +182,8 @@ func (a *AiAnswerClient) questionText(q AiQuestion) string {
 
 // Answer 批量答题（未答为 ""）。
 func (a *AiAnswerClient) Answer(qs []AiQuestion) []string {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
 	out := make([]string, len(qs))
 	if !a.enabled || len(qs) == 0 {
 		return out
@@ -190,6 +219,16 @@ func (a *AiAnswerClient) Answer(qs []AiQuestion) []string {
 		// 这样下次命中直接可用，无需再映射。
 	}
 	return out
+}
+
+// AnswerFresh 跳过 AI 题库缓存，直接用当前（可能刚热更新的）配置实时请求。
+func (a *AiAnswerClient) AnswerFresh(qs []AiQuestion) []string {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	if !a.enabled || len(qs) == 0 {
+		return make([]string, len(qs))
+	}
+	return a.answerVerified(qs)
 }
 
 // answerVerified 多次独立调用 AI，对每题取一致答案（交叉验证提高正确率）。

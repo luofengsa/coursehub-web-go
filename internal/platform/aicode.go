@@ -152,15 +152,6 @@ func (s *Zhs) brushAICourse(row core.CourseRow, cb func(string, float64, string)
 	if v := core.GlobalConfig(s.root).GetInt("video", "ai_threshold", 90); v > 0 && v <= 100 {
 		threshold = v
 	}
-	speed := s.aiSpeed
-	if speed <= 0 {
-		speed = 10
-	}
-	step := speed * 2 // 每次心跳推进 speed*2 秒（zhs 协议）
-	gap := time.Duration(float64(2) / speed * float64(time.Second))
-	if gap < 50*time.Millisecond {
-		gap = 50 * time.Millisecond
-	}
 	unconfirmed := 0
 	doneK := 0
 	for ki, k := range knowledges {
@@ -212,6 +203,12 @@ func (s *Zhs) brushAICourse(row core.CourseRow, cb func(string, float64, string)
 				s.aiWatchVideo(fileID)
 				played := start
 				for played < end {
+					speed := s.currentAISpeed()
+					step := speed * 2 // 每次心跳推进 speed*2 秒（zhs 协议）
+					gap := time.Duration(float64(2) / speed * float64(time.Second))
+					if gap < 50*time.Millisecond {
+						gap = 50 * time.Millisecond
+					}
 					played += int64(step)
 					if played > end {
 						played = end

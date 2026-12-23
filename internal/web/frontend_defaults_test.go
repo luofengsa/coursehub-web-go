@@ -73,6 +73,11 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"refreshSigninAccounts",
 		"sigValidAccounts",
 		"提交给勾选账号排队",
+		"刷课任务点作业（题库 / AI 自动答题）",
+		"queueSelectedTaskpoints",
+		"doTaskPointHomework",
+		"老师布置 + 其他内容",
+		"运行中任务已实时生效",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)

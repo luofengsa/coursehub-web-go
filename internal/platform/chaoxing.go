@@ -33,23 +33,25 @@ const (
 
 // Chaoxing 学习通服务。
 type Chaoxing struct {
-	slug          string
-	stateDir      string // 若由 web 适配层传绝对路径，直接写到该目录
-	http          *core.Http
-	ai            *AiAnswerClient                                      // AI 答题（可选）
-	manual        *core.ManualBank                                     // 手动题库（可选）
-	preview       func(map[string]interface{})                         // 答题预览回调（可选）
-	captcha       *CxCaptcha                                           // 验证码通关（可选）
-	videoSink     func(name string, pct float64, played, duration int) // 视频进度回调（可选）
-	stop          func() bool                                          // 任务取消探测（可选，web 层绑定 task.Cancelled）
-	event         EventSink                                            // 结构化任务事件（→ 任务动态）
-	stealth       *core.Stealth                                        // 防风控：休息/夜间暂停/限速
-	mistakes      *core.MistakeStore                                   // 错题本
-	jobs          int                                                  // 单账号章节内任务点并发（plats.chaoxing_jobs）
-	accountJobSem chan struct{}                                        // 跨课程任务共享的单账号任务点信号量（生产按 stateDir 共享）
-	videoLimiter  cxRateLimiter                                        // 单账号视频上报限速（账号间隔离）
-	jobLimiter    cxRateLimiter                                        // 单账号任务点限速（账号间隔离）
-	signCoursesFn func(bool) ([]core.CourseRow, error)                 // 测试注入课程列表（生产走 Courses）
+	slug           string
+	stateDir       string // 若由 web 适配层传绝对路径，直接写到该目录
+	http           *core.Http
+	ai             *AiAnswerClient                                      // AI 答题（可选）
+	manual         *core.ManualBank                                     // 手动题库（可选）
+	preview        func(map[string]interface{})                         // 答题预览回调（可选）
+	captcha        *CxCaptcha                                           // 验证码通关（可选）
+	videoSink      func(name string, pct float64, played, duration int) // 视频进度回调（可选）
+	stop           func() bool                                          // 任务取消探测（可选，web 层绑定 task.Cancelled）
+	event          EventSink                                            // 结构化任务事件（→ 任务动态）
+	stealth        *core.Stealth                                        // 防风控：休息/夜间暂停/限速
+	mistakes       *core.MistakeStore                                   // 错题本
+	jobs           int                                                  // 单账号章节内任务点并发（plats.chaoxing_jobs）
+	jobsFn         func() int                                           // 动态读取线程数（设置页修改后运行中项目立即生效）
+	accountLimiter *cxAccountLimiter                                    // 跨课程任务共享的单账号任务点动态限流器（生产按 stateDir 共享）
+	speedFn        func() float64                                       // 动态读取视频倍速
+	videoLimiter   cxRateLimiter                                        // 单账号视频上报限速（账号间隔离）
+	jobLimiter     cxRateLimiter                                        // 单账号任务点限速（账号间隔离）
+	signCoursesFn  func(bool) ([]core.CourseRow, error)                 // 测试注入课程列表（生产走 Courses）
 }
 
 // SetStop 注入取消探测回调：返回 true 时刷课循环尽快退出，避免长视频无法取消。
@@ -63,7 +65,24 @@ func (s *Chaoxing) SetJobs(n int) {
 	s.jobs = n
 }
 
+func (s *Chaoxing) SetJobsProvider(fn func() int)      { s.jobsFn = fn }
+func (s *Chaoxing) SetSpeedProvider(fn func() float64) { s.speedFn = fn }
+
+func (s *Chaoxing) currentSpeed() float64 {
+	if s.speedFn != nil {
+		if v := s.speedFn(); v > 0 {
+			return v
+		}
+	}
+	return 1.0
+}
+
 func (s *Chaoxing) chapterJobs() int {
+	if s.jobsFn != nil {
+		if n := s.jobsFn(); n >= 1 {
+			return n
+		}
+	}
 	if s.jobs < 1 {
 		return 5 // 未注入设置时的旧行为兜底
 	}
@@ -73,28 +92,59 @@ func (s *Chaoxing) chapterJobs() int {
 // Jobs 对外暴露单账号任务点线程数，供作业多线程准备复用同一配置。
 func (s *Chaoxing) Jobs() int { return s.chapterJobs() }
 
-// 单账号跨课程任务共享的任务点并发信号量：同账号多门课同时刷时，
-// 总任务点并发仍不超过 chapterJobs，不会因多任务叠加成 N×线程数。
-var cxAccountJobSems sync.Map // stateDir -> chan struct{}
+// cxAccountLimiter 可按当前配置动态调整上限的账号级任务点限流器。
+// 正在运行的任务每次 acquire 都读取最新 chapterJobs：设置页调大/调小立即生效。
+type cxAccountLimiter struct {
+	mu     sync.Mutex
+	active int
+	limit  func() int
+}
 
-func (s *Chaoxing) accountJobSemaphore() chan struct{} {
-	n := s.chapterJobs()
-	if n < 1 {
-		n = 1
-	}
-	if strings.TrimSpace(s.stateDir) == "" {
-		if s.accountJobSem == nil {
-			s.accountJobSem = make(chan struct{}, n)
+func (l *cxAccountLimiter) acquire(stop func() bool) bool {
+	for {
+		if stop != nil && stop() {
+			return false
 		}
-		return s.accountJobSem
+		n := l.limit()
+		if n < 1 {
+			n = 1
+		}
+		l.mu.Lock()
+		if l.active < n {
+			l.active++
+			l.mu.Unlock()
+			return true
+		}
+		l.mu.Unlock()
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+func (l *cxAccountLimiter) release() {
+	l.mu.Lock()
+	if l.active > 0 {
+		l.active--
+	}
+	l.mu.Unlock()
+}
+
+// 单账号跨课程任务共享的任务点并发限流器：同账号多门课同时刷时，
+// 总任务点并发不超过当前设置线程数，且修改设置后无需重启/重启任务。
+var cxAccountJobSems sync.Map // stateDir -> *cxAccountLimiter
+
+func (s *Chaoxing) accountJobLimiter() *cxAccountLimiter {
+	if strings.TrimSpace(s.stateDir) == "" {
+		if s.accountLimiter == nil {
+			s.accountLimiter = &cxAccountLimiter{limit: s.chapterJobs}
+		}
+		return s.accountLimiter
 	}
 	key := filepath.Clean(s.stateDir)
 	if v, ok := cxAccountJobSems.Load(key); ok {
-		return v.(chan struct{})
+		return v.(*cxAccountLimiter)
 	}
-	sem := make(chan struct{}, n)
-	actual, _ := cxAccountJobSems.LoadOrStore(key, sem)
-	return actual.(chan struct{})
+	lim := &cxAccountLimiter{limit: s.chapterJobs}
+	actual, _ := cxAccountJobSems.LoadOrStore(key, lim)
+	return actual.(*cxAccountLimiter)
 }
 
 // cancelled 统一探测取消信号。

@@ -57,6 +57,8 @@ type Zhs struct {
 	preview                                       func(map[string]interface{})                    // 答题逐题进度回调
 	speed                                         float64                                         // 知到视频倍速（zhs_speed），每真实秒推进的虚拟秒数
 	aiSpeed                                       float64                                         // AI智课倍速（zhs_ai_speed），polymas 资源上报专用，可高于视频倍速
+	speedFn                                       func() float64                                  // 动态读取 zhs_speed（设置页修改后运行中项目立即生效）
+	aiSpeedFn                                     func() float64                                  // 动态读取 zhs_ai_speed
 	videoSink                                     func(name string, pct float64, played, dur int) // 逐视频进度（前端实时显示）
 	ai                                            *AiAnswerClient                                 // AI 答题增强（题库未命中时兜底）
 	manual                                        *core.ManualBank                                // 手动题库（题库未命中、AI 之前）
@@ -88,6 +90,31 @@ func (s *Zhs) SetSpeed(v float64) {
 	if v > 0 {
 		s.speed = v
 	}
+}
+
+func (s *Zhs) SetSpeedProvider(fn func() float64)   { s.speedFn = fn }
+func (s *Zhs) SetAISpeedProvider(fn func() float64) { s.aiSpeedFn = fn }
+func (s *Zhs) currentSpeed() float64 {
+	if s.speedFn != nil {
+		if v := s.speedFn(); v > 0 {
+			return v
+		}
+	}
+	if s.speed > 0 {
+		return s.speed
+	}
+	return 4
+}
+func (s *Zhs) currentAISpeed() float64 {
+	if s.aiSpeedFn != nil {
+		if v := s.aiSpeedFn(); v > 0 {
+			return v
+		}
+	}
+	if s.aiSpeed > 0 {
+		return s.aiSpeed
+	}
+	return 10
 }
 
 // SetAISpeed 设置 AI 智课倍速（polymas 专用，可高于视频倍速）。

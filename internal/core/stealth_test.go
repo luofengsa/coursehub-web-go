@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestStealthConfig 验证 stealth 参数从配置读取正确。
@@ -33,5 +34,31 @@ func TestStealthAllowToday(t *testing.T) {
 	st.dayStamp = "2000-01-01"
 	if !st.AllowToday() {
 		t.Fatal("换日应重置计数")
+	}
+}
+
+func TestStealthHotReloadsConfigForRunningTask(t *testing.T) {
+	cfg := NewConfig(filepath.Join(t.TempDir(), "config.ini"))
+	_ = cfg.Set("stealth", "adaptive", "false")
+	_ = cfg.Set("stealth", "rest_every", "0")
+	_ = cfg.Set("stealth", "night_off", "false")
+	st := NewStealth(cfg)
+	start := time.Now()
+	st.AdaptiveSleep()
+	if time.Since(start) > 120*time.Millisecond {
+		t.Fatal("adaptive=false should return immediately")
+	}
+	_ = cfg.Set("stealth", "adaptive", "true")
+	start = time.Now()
+	st.AdaptiveSleep()
+	elapsed := time.Since(start)
+	if elapsed < 450*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("running stealth did not pick up adaptive=true immediately: %v", elapsed)
+	}
+	_ = cfg.Set("stealth", "adaptive", "false")
+	start = time.Now()
+	st.AdaptiveSleep()
+	if time.Since(start) > 120*time.Millisecond {
+		t.Fatal("running stealth did not pick up adaptive=false immediately")
 	}
 }

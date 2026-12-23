@@ -39,6 +39,7 @@ type HomeworkItem struct {
 	Name        string
 	State       string
 	Key         string
+	Category    string // teacher=老师布置的作业，taskpoint=刷课章节任务点作业，other=其他内容
 	CourseIndex int
 	Extra       map[string]string
 }

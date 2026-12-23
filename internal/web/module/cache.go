@@ -53,6 +53,16 @@ func (c *CacheStore) Read(slug, file string) []map[string]interface{} {
 	return out
 }
 
+// Has 判断某档案缓存文件是否已经生成过（用于首次升级新增缓存类型时回落实时扫描）。
+func (c *CacheStore) Has(slug, file string) bool {
+	p := c.cachePath(slug, file)
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 func (c *CacheStore) Write(slug, file string, rows []map[string]interface{}) {
 	p := c.cachePath(slug, file)
 	if p == "" {

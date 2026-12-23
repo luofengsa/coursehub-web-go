@@ -16,3 +16,17 @@ func TestChaoxingJobsSetting(t *testing.T) {
 		t.Fatalf("非法线程数应钳制为 1，实际 %d", got)
 	}
 }
+
+func TestChaoxingJobsAndSpeedProvidersApplyLive(t *testing.T) {
+	cx := &Chaoxing{}
+	jobs, speed := 3, 1.0
+	cx.SetJobsProvider(func() int { return jobs })
+	cx.SetSpeedProvider(func() float64 { return speed })
+	if cx.chapterJobs() != 3 || cx.currentSpeed() != 1 {
+		t.Fatalf("initial jobs=%d speed=%v", cx.chapterJobs(), cx.currentSpeed())
+	}
+	jobs, speed = 7, 1.5
+	if cx.chapterJobs() != 7 || cx.currentSpeed() != 1.5 {
+		t.Fatalf("live update not seen: jobs=%d speed=%v", cx.chapterJobs(), cx.currentSpeed())
+	}
+}

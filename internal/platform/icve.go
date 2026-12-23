@@ -2602,6 +2602,7 @@ func (s *Icve) ScanHomework() []core.HomeworkItem {
 				Name:        c.name,
 				State:       state,
 				Key:         c.sourceId,
+				Category:    "other",
 				CourseIndex: ci + 1,
 				Extra: map[string]string{
 					"infoId":   course.infoId,
