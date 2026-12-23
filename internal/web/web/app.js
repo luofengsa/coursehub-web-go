@@ -926,21 +926,33 @@ async function pageSignin(){
     </div>
     <div class="card" style="margin-bottom:16px;border-left:3px solid var(--ok)">
       <div class="row spread wrap" style="gap:8px;align-items:center">
-        <b>📁 截图文件夹自动签到（持续监听）</b>
-        <span id="sigWatchTag" class="tag">未启动</span>
+        <div><b style="font-size:16px">📹 持续扫码 · 一人扫码，多账号签到</b><div class="small muted" style="margin-top:3px">镜头持续识别老师二维码；每次识别到新码自动写入项目本地缓存 <code>web-data/sign-qr-cache.json</code>，并按勾选账号顺序排队模拟扫码。无需截图文件夹。</div></div>
+        <span id="sigContTag" class="tag">未开启</span>
       </div>
-      <div class="small muted" style="margin-top:6px">持续监听指定文件夹（默认系统截图目录）。启动时已有图片只记基线不处理；之后新出现或修改的 PNG/JPG/GIF 截图在服务端本地解码，识别到学习通签到二维码后自动覆盖本地 enc/code 缓存，并按勾选账号顺序排队复用。候选二维码是否有效仍由平台 signDetail/提交结果判定。</div>
-      <div class="row wrap" style="gap:8px;margin-top:10px;align-items:center">
-        <input id="sigWatchDir" placeholder="监听目录（留空使用默认截图目录）" style="flex:1;min-width:280px">
-        <button class="btn sm" onclick="fillDefaultWatchDir()">默认截图目录</button>
-        <button class="btn sm primary" onclick="startSigninWatch()">▶ 启动监听</button>
-        <button class="btn sm danger" onclick="stopSigninWatch()">■ 停止</button>
+      <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--stroke);border-radius:10px;background:var(--bg)">
+        <div class="row spread wrap" style="gap:8px;align-items:center">
+          <b>👥 自动签到账号（按勾选顺序逐个排队）</b>
+          <div class="row" style="gap:6px"><button class="btn sm" onclick="setSignWatchAccounts(true)">全选</button><button class="btn sm" onclick="setSignWatchAccounts(false)">清空</button></div>
+        </div>
+        <div id="sigWatchAccounts" class="row wrap" style="gap:6px 8px;margin-top:8px">
+          ${ACCOUNTS.map(a=>`<label class="tag" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:5px 10px;font-weight:500"><input type="checkbox" class="sig-watch-acc" value="${esc(a.slug)}" ${(a.chaoxing===true||a.chaoxing==='VALID')?'checked':''} style="width:14px!important;height:14px!important;padding:0!important;margin:0;accent-color:var(--hi)">${esc(a.name&&a.name!==a.slug?a.name+' ('+a.slug+')':a.slug)}</label>`).join('')}
+        </div>
       </div>
-      <div class="small muted" style="margin-top:10px">自动签到账号（按勾选顺序逐个排队；修改后重新点启动监听）：</div>
-      <div id="sigWatchAccounts" class="row wrap" style="gap:6px 14px;margin-top:6px">
-        ${ACCOUNTS.map(a=>`<label class="small" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" class="sig-watch-acc" value="${esc(a.slug)}" ${(a.chaoxing===true||a.chaoxing==='VALID')?'checked':''}>${esc(a.name)} (${esc(a.slug)})</label>`).join('')}
+      <div class="grid g2" style="margin-top:12px;align-items:start">
+        <div>
+          <div class="row wrap" style="gap:8px;align-items:center">
+            <button class="btn primary" id="sigContStart" onclick="startContinuousScan()">▶ 开启持续扫码</button>
+            <button class="btn danger" onclick="stopContinuousScan()">■ 停止扫码</button>
+          </div>
+          <div class="small muted" style="margin-top:8px">镜头保持开启；扫到新码自动保存缓存并排队，不会停止。同一个二维码 2.5 秒内不重复入队；老师换码后自动按新码再次排队。账号之间严格串行。</div>
+          <div id="sigContMeta" class="small muted" style="margin-top:8px">尚未开启持续扫码</div>
+        </div>
+        <div id="sigCamBox" style="display:none">
+          <video id="sigCam" playsinline muted style="width:100%;max-height:300px;border-radius:12px;background:#000;object-fit:cover"></video>
+          <div class="row spread" style="margin-top:6px"><span class="small muted">持续识别中，可直接对准下一张新码…</span><button class="btn sm" onclick="stopContinuousScan()">停止扫码</button></div>
+        </div>
       </div>
-      <div id="sigWatchMeta" class="small muted" style="margin-top:8px">正在读取监听状态…</div>
+      <div id="sigQueueMeta" class="small muted" style="margin-top:10px">正在读取队列状态…</div>
       <div id="sigWatchEvents" style="margin-top:8px"></div>
     </div>
     <div class="grid g2">
@@ -950,14 +962,9 @@ async function pageSignin(){
         <textarea id="sigQrInput" placeholder="示例：SIGNIN:activeId=269000001&uid=...&enc=...-2&#10;也可以粘贴 https://...?...&enc=... 或 enc=..." style="min-height:100px"></textarea>
         <div class="row wrap" style="gap:8px;margin-top:10px">
           <button class="btn primary" id="sigSubmitBtn" onclick="submitSigninQR()">🚀 模拟扫码提交</button>
-          <button class="btn" onclick="openSignCamera()">📷 摄像头扫码</button>
           <label class="btn" style="margin:0;display:inline-flex;align-items:center">🖼 上传二维码图片<input type="file" id="sigFile" accept="image/*" onchange="scanSignImage(event)" style="display:none"></label>
           <button class="btn" onclick="previewSignQR()">▦ 解析 / 生成二维码</button>
           <button class="btn" onclick="clearSignForm()">清空</button>
-        </div>
-        <div id="sigCamBox" style="display:none;margin-top:10px">
-          <video id="sigCam" playsinline muted style="width:100%;max-height:360px;border-radius:10px;background:#000;object-fit:cover"></video>
-          <div class="row spread" style="margin-top:6px"><span class="small muted">将教师投屏二维码对准摄像头，识别后自动提交…</span><button class="btn sm" onclick="stopSignCamera()">停止扫码</button></div>
         </div>
         <div class="row wrap" style="gap:8px;margin-top:12px">
           <input id="sigActiveId" placeholder="可选 activeId" style="min-width:170px">
@@ -986,9 +993,9 @@ async function pageSignin(){
   SIGNIN.loadedKey='';
   loadSigninActivities();
   loadSigninCache();
-  loadSigninWatchStatus(false);
+  loadSigninQueueStatus(false);
   if(window._signWatchTimer) clearInterval(window._signWatchTimer);
-  window._signWatchTimer=setInterval(()=>{ if(current==='signin') loadSigninWatchStatus(true); },1500);
+  window._signWatchTimer=setInterval(()=>{ if(current==='signin') loadSigninQueueStatus(true); },1500);
 }
 
 function onSigninAccountChange(v){
@@ -1154,9 +1161,19 @@ async function submitSigninQR(override){
   }
 }
 
-async function openSignCamera(){
+function signWatchSelectedAccounts(){
+  return Array.from(document.querySelectorAll('.sig-watch-acc:checked')).map(x=>x.value);
+}
+
+function setSignWatchAccounts(all){
+  document.querySelectorAll('.sig-watch-acc').forEach(b=>{ b.checked=!!all; });
+}
+
+async function startContinuousScan(){
+  const accounts=signWatchSelectedAccounts();
+  if(!accounts.length){ toast('请先勾选至少一个自动签到账号'); return; }
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    toast('当前浏览器/地址不支持摄像头，请改用上传二维码图片或粘贴内容');
+    toast('当前浏览器/地址不支持摄像头，请用上传二维码图片或粘贴内容');
     return;
   }
   stopSignCamera();
@@ -1169,14 +1186,19 @@ async function openSignCamera(){
   }
   const box=$('sigCamBox'), v=$('sigCam');
   if(!box||!v){ stream.getTracks().forEach(t=>t.stop()); return; }
+  stopSignCamera();
   v.srcObject=stream; box.style.display='';
-  try{ await v.play(); }catch(e){}
   SIGNIN.stream=stream;
+  SIGNIN.contScanning=true; SIGNIN.offerBusy=false; SIGNIN.scanLastText=''; SIGNIN.scanLastAt=0;
+  const tag=$('sigContTag'); if(tag){ tag.textContent='持续扫码中'; tag.className='tag ok'; }
+  const btn=$('sigContStart'); if(btn) btn.disabled=true;
+  const meta=$('sigContMeta'); if(meta) meta.textContent='摄像头已开启 · 目标账号 '+accounts.length+' 个 · 对准教师二维码即可';
+  try{ v.play().catch(()=>{}); }catch(e){}
   const cv=document.createElement('canvas');
   const ctx=cv.getContext('2d',{willReadFrequently:true});
   const tick=()=>{
-    if(!SIGNIN.stream||current!=='signin') return;
-    if(v.readyState>=2&&v.videoWidth){
+    if(!SIGNIN.contScanning||!SIGNIN.stream||current!=='signin') return;
+    if(v.readyState>=2&&v.videoWidth&&!SIGNIN.offerBusy){
       const maxSide=900, scale=Math.min(1,maxSide/Math.max(v.videoWidth,v.videoHeight));
       cv.width=Math.max(1,Math.round(v.videoWidth*scale)); cv.height=Math.max(1,Math.round(v.videoHeight*scale));
       if(cv.width>0&&cv.height>0){
@@ -1185,35 +1207,57 @@ async function openSignCamera(){
         try{
           const img=ctx.getImageData(0,0,cv.width,cv.height);
           if(window.jsQR){
-            const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'dontInvert'});
+            const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'attemptBoth'});
             if(r&&r.data) code=String(r.data).trim();
           }
         }catch(e){}
         if(code){
-          stopSignCamera();
-          const inp=$('sigQrInput'); if(inp) inp.value=code;
-          toast('识别成功，正在解析并保存本地缓存…');
-          previewSignQR('camera').then(ok=>{
-            if(ok){
-              toast('已保存本地缓存，正在模拟提交…');
-              submitSigninQR();
-            }
-          });
-          return;
+          const now=Date.now();
+          if(code!==SIGNIN.scanLastText||now-SIGNIN.scanLastAt>2500){
+            SIGNIN.scanLastText=code; SIGNIN.scanLastAt=now;
+            offerScannedQR(code,accounts);
+          }
         }
       }
     }
-    SIGNIN.scanTimer=requestAnimationFrame(tick);
+    SIGNIN.scanTimer=setTimeout(tick,120);
   };
-  SIGNIN.scanTimer=requestAnimationFrame(tick);
+  tick();
+}
+
+async function offerScannedQR(code,accounts){
+  SIGNIN.offerBusy=true;
+  const meta=$('sigContMeta');
+  if(meta) meta.textContent='识别到二维码，正在写入项目本地缓存并排队…';
+  try{
+    const d=await post('/api/sign/qr/offer',{content:code,accounts:accounts,source:'camera'});
+    if(!SIGNIN.contScanning||current!=='signin') return;
+    if(d&&d.ok){
+      const ta=$('sigQrInput'); if(ta) ta.value=code;
+      if(meta) meta.textContent=`✅ 已保存本地缓存 · activeId ${d.activeId||'自动匹配'} · ${d.queued||0} 个账号已排队 · 继续扫描下一张`;
+      toast('已入队 '+(d.queued||0)+' 个账号，请继续扫码');
+      loadSigninCache(); loadSigninQueueStatus(true);
+    }else if(meta){
+      meta.textContent='识别到的不是有效学习通签到码：'+((d&&(d.message||d.error))||'')+'，继续扫描…';
+    }
+  }finally{
+    SIGNIN.offerBusy=false;
+  }
 }
 
 function stopSignCamera(){
-  if(SIGNIN.scanTimer){ cancelAnimationFrame(SIGNIN.scanTimer); SIGNIN.scanTimer=null; }
+  if(SIGNIN.scanTimer){ clearTimeout(SIGNIN.scanTimer); SIGNIN.scanTimer=null; }
   if(SIGNIN.stream){ try{ SIGNIN.stream.getTracks().forEach(t=>t.stop()); }catch(e){} SIGNIN.stream=null; }
   const v=$('sigCam'); if(v){ try{ v.pause(); }catch(e){} v.srcObject=null; }
   const box=$('sigCamBox'); if(box) box.style.display='none';
+  const was=SIGNIN.contScanning;
+  SIGNIN.contScanning=false; SIGNIN.offerBusy=false;
+  const tag=$('sigContTag'); if(tag){ tag.textContent='未开启'; tag.className='tag'; }
+  const btn=$('sigContStart'); if(btn) btn.disabled=false;
+  const meta=$('sigContMeta'); if(meta&&was) meta.textContent='持续扫码已停止（已排队的账号仍会继续完成）';
 }
+
+function stopContinuousScan(){ stopSignCamera(); toast('已停止持续扫码'); }
 
 async function signImageSource(file){
   if(typeof createImageBitmap==='function'){
@@ -1371,54 +1415,38 @@ async function clearSigninCache(){
   else toast('清空失败');
 }
 
-function fillDefaultWatchDir(){
-  const el=$('sigWatchDir'); if(!el) return;
-  el.value=SIGNIN.watchDefaultDir||'';
-  toast('已填入默认截图目录');
-}
-
-function signWatchSelectedAccounts(){
-  return Array.from(document.querySelectorAll('.sig-watch-acc:checked')).map(x=>x.value);
-}
-
-async function loadSigninWatchStatus(silent){
-  const d=await api('/api/sign/watch/status');
+async function loadSigninQueueStatus(silent){
+  const d=await api('/api/sign/queue/status');
   if(current!=='signin') return;
   if(!d||d.ok===false){
-    if(!silent){ const m=$('sigWatchMeta'); if(m) m.textContent='读取监听状态失败：'+((d&&(d.message||d.error))||''); }
+    if(!silent){ const m=$('sigQueueMeta'); if(m) m.textContent='读取队列状态失败：'+((d&&(d.message||d.error))||''); }
     return;
   }
-  const st=d; SIGNIN.watchDefaultDir=st.defaultDir||'';
-  const tag=$('sigWatchTag'); const dir=$('sigWatchDir'); const boxes=Array.from(document.querySelectorAll('.sig-watch-acc'));
-  if(tag){ tag.textContent=st.running?'监听中':'未启动'; tag.className='tag '+(st.running?'ok':''); }
+  const st=d;
   if(!SIGNIN.watchInitialized){
-    if(dir&&!dir.value) dir.value=st.dir||st.defaultDir||'';
-    const wanted=(st.running?(st.accounts||[]):((st.accounts&&st.accounts.length)?st.accounts:(st.defaultAccounts||[])));
-    boxes.forEach(b=>{ b.checked=wanted.includes(b.value); });
+    const wanted=st.defaultAccounts||[];
+    document.querySelectorAll('.sig-watch-acc').forEach(b=>{ b.checked=wanted.includes(b.value); });
     SIGNIN.watchInitialized=true;
-  }else if(st.running){
-    if(dir&&document.activeElement!==dir) dir.value=st.dir||'';
   }
-  const meta=$('sigWatchMeta');
+  const meta=$('sigQueueMeta');
   if(meta){
-    const parts=['目录：'+(st.dir||st.defaultDir||'-'),'队列：'+(st.queueCount||0)];
+    const parts=['队列：'+(st.queueCount||0)];
     if(st.currentAccount) parts.push('当前账号：'+st.currentAccount);
-    if(st.lastFile) parts.push('最新文件：'+st.lastFile);
-    if(st.lastQRAt) parts.push('识别时间：'+new Date(st.lastQRAt).toLocaleTimeString());
-    if(st.lastError) parts.push('异常：'+st.lastError);
+    if(st.lastCacheID) parts.push('当前缓存：'+st.lastCacheID);
+    if(st.lastQRAt) parts.push('最近扫码：'+new Date(st.lastQRAt).toLocaleTimeString());
     meta.textContent=parts.join(' · ');
   }
   const box=$('sigWatchEvents');
   if(box){
     const evs=st.events||[];
-    if(!evs.length){ box.innerHTML='<span class="small muted">暂无监听记录。新截图出现并识别成功后会显示在这里。</span>'; }
+    if(!evs.length){ box.innerHTML='<span class="small muted">暂无扫码记录。开启持续扫码并扫到老师二维码后会显示在这里。</span>'; }
     else{
-      box.innerHTML=evs.slice(0,12).map(ev=>{
+      box.innerHTML=evs.slice(0,14).map(ev=>{
         const when=new Date(Number(ev.time)||Date.now()).toLocaleTimeString();
         const cls=ev.kind==='success'?'ok':(ev.kind==='error'?'err':(ev.kind==='found'?'hi':''));
-        const label=ev.kind==='success'?'成功':(ev.kind==='error'?'失败':(ev.kind==='found'?'发现':'跳过'));
-        const file=String(ev.file||'').split(/[\\/]/).pop();
-        return `<div class="row wrap" style="gap:6px;align-items:center;margin-bottom:4px"><span class="tag ${cls}">${label}</span><span class="small muted">${esc(when)}</span>${ev.account?'<span class="small"><b>'+esc(ev.account)+'</b></span>':''}${file?'<span class="small muted">'+esc(file)+'</span>':''}<span class="small">${esc(ev.message||'')}</span></div>`;
+        const kind=ev.kind==='success'?'成功':(ev.kind==='error'?'失败':(ev.kind==='found'?'扫码':'跳过'));
+        const src=ev.label==='camera'?'摄像头':(ev.label==='image'?'图片':(ev.label==='manual'?'手动':(ev.label||'')));
+        return `<div class="row wrap" style="gap:6px;align-items:center;margin-bottom:4px"><span class="tag ${cls}">${kind}</span><span class="small muted">${esc(when)}</span>${src?'<span class="small muted">'+esc(src)+'</span>':''}${ev.account?'<span class="small"><b>'+esc(ev.account)+'</b></span>':''}<span class="small">${esc(ev.message||'')}</span></div>`;
       }).join('');
     }
   }
@@ -1427,26 +1455,6 @@ async function loadSigninWatchStatus(silent){
     SIGNIN.watchCacheStamp=stamp;
     loadSigninCache();
   }
-}
-
-async function startSigninWatch(){
-  const dir=(($('sigWatchDir')||{}).value||'').trim();
-  const accounts=signWatchSelectedAccounts();
-  if(!accounts.length){ toast('请至少勾选一个用于自动签到的学习通账号'); return; }
-  const d=await post('/api/sign/watch/start',{dir:dir,accounts:accounts});
-  if(d&&d.ok){
-    SIGNIN.watchInitialized=true;
-    toast('已开始监听截图文件夹（'+accounts.length+' 个账号排队复用）');
-    loadSigninWatchStatus(false);
-  }else{
-    toast('启动监听失败：'+((d&&d.message)||''));
-  }
-}
-
-async function stopSigninWatch(){
-  const d=await post('/api/sign/watch/stop',{});
-  if(d&&d.ok){ SIGNIN.watchInitialized=true; toast('已停止监听'); loadSigninWatchStatus(false); }
-  else toast('停止失败：'+((d&&d.message)||''));
 }
 
 async function pageCaptchas(){
