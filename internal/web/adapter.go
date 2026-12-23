@@ -212,6 +212,7 @@ func (s *Server) Wire() {
 			idxCh := make(chan int)
 			resCh := make(chan int, workers)
 			var prepWG sync.WaitGroup
+			var previewMu sync.Mutex
 			for w := 0; w < workers; w++ {
 				prepWG.Add(1)
 				go func() {
@@ -222,6 +223,19 @@ func (s *Server) Wire() {
 					}
 					for idx := range idxCh {
 						hw := cxItems[idx]
+						workerPreview := func(p map[string]interface{}) {
+							if preview == nil || p == nil {
+								return
+							}
+							cp := make(map[string]interface{}, len(p)+1)
+							for k, v := range p {
+								cp[k] = v
+							}
+							cp["phase"] = fmt.Sprintf("并行准备 %d/%d · %v", idx+1, n, p["phase"])
+							previewMu.Lock()
+							preview(cp)
+							previewMu.Unlock()
+						}
 						if stop != nil && stop() {
 							prepared[idx] = hwPrepResult{err: fmt.Errorf("已取消")}
 							resCh <- idx
@@ -236,9 +250,9 @@ func (s *Server) Wire() {
 							}()
 							switch {
 							case strings.HasPrefix(hw.Key, "cxhw:") && hw.Extra["url"] != "":
-								res.course, res.err = workerCx.PrepareCourseHomework(hw, nil)
+								res.course, res.err = workerCx.PrepareCourseHomework(hw, workerPreview)
 							case strings.HasPrefix(hw.Key, "cx:"):
-								res.work, res.err = workerCx.PrepareCxWork(hw, nil)
+								res.work, res.err = workerCx.PrepareCxWork(hw, workerPreview)
 							default:
 								res.err = fmt.Errorf("不支持的作业类型")
 							}

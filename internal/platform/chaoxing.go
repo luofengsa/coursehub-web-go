@@ -692,6 +692,18 @@ func chapterFinished(li string) bool {
 	return strings.Contains(li, "bntHoverTips") && strings.Contains(li, ">已完成<")
 }
 
+var reCxZeroPoints = regexp.MustCompile(`class="catalog_points[^"]*"[^>]*>\s*0\s*<`)
+
+// chapterHasNoTasks 识别教师未放入任何任务点的空章节（catalog_points_yi=0）。
+// 新版章节若带 bntHoverTips/旧版进度标记/knowledgeJobCount 则不在此判定范围，
+// 避免把有真实任务点但暂未完成的章节误判为可跳过。
+func chapterHasNoTasks(li string) bool {
+	if strings.Contains(li, "bntHoverTips") || strings.Contains(li, "catalog_state") || strings.Contains(li, "knowledgeJobCount") {
+		return false
+	}
+	return reCxZeroPoints.MatchString(li)
+}
+
 // decodeVideoProgress 统计章节完成进度。
 // 口径与 cxPoints 对齐：以官方 li 的 bntHoverTips 文案为准（章节全部任务点完成才算完成）。
 // 兼容旧版 li：无 bntHoverTips 时回退 catalog_state/icon_yiwanc 与 cards mArg 的 videosAllPassed。
@@ -715,6 +727,12 @@ func (s *Chaoxing) decodeVideoProgress(courseID, clazzID, cpi string) (int, int,
 		}
 		// 旧版 li 兼容：catalog_state + icon_yiwanc。
 		if strings.Contains(li, "catalog_state") && strings.Contains(li, "icon_yiwanc") {
+			done++
+			continue
+		}
+		// 0 个任务点的空章节无可刷任务点，官方不显示已完成；按无需刷课处理，
+		// 避免课程永远卡在 N/(N+空章节数)。
+		if chapterHasNoTasks(li) {
 			done++
 			continue
 		}

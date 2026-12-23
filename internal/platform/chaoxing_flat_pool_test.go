@@ -103,3 +103,18 @@ func TestCxAccountJobSemaphoreSharedAcrossSameAccountInstances(t *testing.T) {
 		t.Fatalf("semaphore cap=%d want 3", cap(a.accountJobSemaphore()))
 	}
 }
+
+func TestChapterHasNoTasksZeroPoints(t *testing.T) {
+	empty := `<li><div class="chapter_item" id="cur1"><a class="catalog_title" title="空章节"></a><div class="catalog_task"><div class="catalog_jindu catalog_tishi120"><span class="catalog_points_yi">0</span></div></div></div></li>`
+	if !chapterHasNoTasks(empty) {
+		t.Fatal("zero-point chapter should be detected as no tasks")
+	}
+	pending := `<li><div class="chapter_item" id="cur2"><div class="catalog_task"><span class="catalog_points_yi">2</span><b class="bntHoverTips">2个待完成任务点</b></div></div></li>`
+	if chapterHasNoTasks(pending) || chapterFinished(pending) {
+		t.Fatal("pending chapter must not be treated as no-task/completed")
+	}
+	done := `<li><div class="chapter_item" id="cur3"><div class="catalog_task"><span class="catalog_points_yi">2</span><b class="bntHoverTips">已完成</b></div></div></li>`
+	if chapterHasNoTasks(done) || !chapterFinished(done) {
+		t.Fatal("completed chapter recognition broken")
+	}
+}

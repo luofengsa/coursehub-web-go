@@ -182,7 +182,7 @@ function renderProgCardOne(t,multi){
   if(hasWp){
     const qs=wp.questions||[], total=wp.total||qs.length, done=wp.done||0;
     const qPct=total?Math.round(done/total*100):0;
-    const stTag=s=>s==='已答'?'ok':s==='无答案'?'err':'';
+    const stTag=s=>s==='已答'?'ok':s==='无答案'?'err':(s==='待答'||s==='取题中'||s==='答题中')?'warn':'';
     h+=`<div style="margin-top:10px;border-top:1px solid var(--stroke);padding-top:8px">
       <div class="row spread"><span class="small muted">📝 ${esc(wp.title||'')} · ${esc(wp.phase||'')}</span><span class="small">第 ${done}/${total} 题</span></div>
       <div class="bar" style="margin:6px 0"><i style="width:${qPct}%"></i></div>

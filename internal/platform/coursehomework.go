@@ -160,6 +160,15 @@ func (s *Chaoxing) PrepareCourseHomework(hw core.HomeworkItem, preview func(map[
 		return &PreparedCourseHomework{hw: hw, status: "skipped", skipMsg: "无题目（可能已提交/截止）"}, nil
 	}
 	s.emit("homework", "info", fmt.Sprintf("开始做作业：%s（共 %d 题）", hw.Name, len(qs)))
+	// 抓题完成立即推送预览：多线程做题时首页/总览可马上看到题目与答题中状态，
+	// 不再等 AI 全部答完或顺序提交阶段才出现。
+	if preview != nil {
+		initQ := make([]map[string]interface{}, len(qs))
+		for i, q := range qs {
+			initQ[i] = core.M("idx", i+1, "title", q.title, "answer", "", "src", "", "status", "待答")
+		}
+		preview(core.M("title", hw.Name, "total", len(qs), "done", 0, "phase", "题目已抓取，答题中", "questions", initQ))
+	}
 
 	// 查答案：题库 → 手动 → AI。选择题答案归一为选项字母。
 	qt := func(code string) int {
