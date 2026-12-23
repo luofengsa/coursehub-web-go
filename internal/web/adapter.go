@@ -5,9 +5,11 @@ package web
 
 import (
 	"fmt"
+	"math/rand"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"coursehub/internal/core"
 	"coursehub/internal/platform"
@@ -191,31 +193,156 @@ func (s *Server) Wire() {
 		if len(cxItems) > 0 {
 			cx := cxOf(slug, nil, preview)
 			st.PauseIfNight(func(l, m string) { s.log(l, m) })
+			// 学习通做题：按刷课同一线程数（chaoxing_jobs）并发抓题/查答案，
+			// 全部准备完成后按原课程顺序逐份缓慢提交，模拟真实做题节奏。
+			type hwPrepResult struct {
+				course *platform.PreparedCourseHomework
+				work   *platform.PreparedCxWork
+				err    error
+			}
+			n := len(cxItems)
+			prepared := make([]hwPrepResult, n)
+			workers := cx.Jobs()
+			if workers < 1 {
+				workers = 1
+			}
+			if workers > n {
+				workers = n
+			}
+			idxCh := make(chan int)
+			resCh := make(chan int, workers)
+			var prepWG sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				prepWG.Add(1)
+				go func() {
+					defer prepWG.Done()
+					workerCx := cxOf(slug, nil, nil)
+					if stop != nil {
+						workerCx.SetStop(stop)
+					}
+					for idx := range idxCh {
+						hw := cxItems[idx]
+						if stop != nil && stop() {
+							prepared[idx] = hwPrepResult{err: fmt.Errorf("已取消")}
+							resCh <- idx
+							continue
+						}
+						res := hwPrepResult{}
+						func() {
+							defer func() {
+								if rec := recover(); rec != nil {
+									res.err = fmt.Errorf("准备异常：%v", rec)
+								}
+							}()
+							switch {
+							case strings.HasPrefix(hw.Key, "cxhw:") && hw.Extra["url"] != "":
+								res.course, res.err = workerCx.PrepareCourseHomework(hw, nil)
+							case strings.HasPrefix(hw.Key, "cx:"):
+								res.work, res.err = workerCx.PrepareCxWork(hw, nil)
+							default:
+								res.err = fmt.Errorf("不支持的作业类型")
+							}
+						}()
+						prepared[idx] = res
+						resCh <- idx
+					}
+				}()
+			}
+			go func() {
+				for i := range cxItems {
+					idxCh <- i
+				}
+				close(idxCh)
+			}()
+			go func() {
+				prepWG.Wait()
+				close(resCh)
+			}()
+			fetched := 0
+			for idx := range resCh {
+				fetched++
+				hw := cxItems[idx]
+				if prepared[idx].err != nil {
+					cb("并行抓题", float64(fetched)*30/float64(n), fmt.Sprintf("已准备 %d/%d 份 · %s 失败：%v", fetched, n, hw.Name, prepared[idx].err))
+				} else {
+					cb("并行抓题", float64(fetched)*30/float64(n), fmt.Sprintf("已抓取并解答 %d/%d 份 · %s", fetched, n, hw.Name))
+				}
+			}
 			for i, hw := range cxItems {
 				if stop != nil && stop() {
 					break
 				}
-				// 防风控：每份作业之间自适应延迟 + 每 N 份休息。
+				r := prepared[i]
+				if r.err != nil {
+					errs = append(errs, hw.Name+":"+r.err.Error())
+					cb(hw.Name, 30+float64(i+1)*70/float64(n), "作业失败："+r.err.Error())
+					continue
+				}
+				var prepCourse *platform.PreparedCourseHomework
+				var prepWork *platform.PreparedCxWork
+				qc := 0
+				skipped := false
+				skipMsg := ""
+				if r.course != nil {
+					prepCourse = r.course
+					skipped = prepCourse.Skipped()
+					skipMsg = prepCourse.SkipMessage()
+					qc = prepCourse.QuestionCount()
+				}
+				if r.work != nil {
+					prepWork = r.work
+					skipped = prepWork.Skipped()
+					skipMsg = prepWork.SkipMessage()
+					qc = prepWork.QuestionCount()
+				}
+				pct := 30 + float64(i+1)*70/float64(n)
+				if skipped {
+					cb(hw.Name, pct, skipMsg)
+					continue
+				}
+				// 展示已准备好的题目和答案；提交前保留类似真人读题/答题的随机时间。
+				if preview != nil {
+					if prepCourse != nil {
+						if p := prepCourse.PreviewPayload(); p != nil {
+							preview(p)
+						}
+					} else if prepWork != nil {
+						if p := prepWork.PreviewPayload(); p != nil {
+							preview(p)
+						}
+					}
+				}
 				if i > 0 {
 					st.AdaptiveSleep()
-					st.RestAfterUnit(func(l, m string) { s.log(l, m) })
 				}
-				wrap := func(n string, pct float64, d string) { cb(n, float64(i+1)*100/float64(len(cxItems)), d) }
+				if !sleepHomeworkPace(stop, qc) {
+					break
+				}
 				var res string
 				var err error
-				switch {
-				case strings.HasPrefix(hw.Key, "cxhw:") && hw.Extra["url"] != "":
-					res, err = cx.DoCourseHomework(hw, true, wrap)
-				case strings.HasPrefix(hw.Key, "cx:"):
-					res, err = cx.AnswerChapterWork(hw, wrap)
-				default:
-					continue
+				if prepCourse != nil {
+					res, err = cx.SubmitCourseHomework(prepCourse, true, nil)
+				} else if prepWork != nil {
+					res, err = cx.SubmitCxWork(prepWork)
+				} else {
+					err = fmt.Errorf("空作业准备结果")
 				}
 				if err != nil {
 					errs = append(errs, hw.Name+":"+err.Error())
+					cb(hw.Name, pct, "提交失败："+err.Error())
 				} else {
-					cb(hw.Name, 100, res)
+					label := res
+					switch res {
+					case "submitted":
+						label = "提交成功"
+					case "saved":
+						label = "暂存成功"
+					case "skipped":
+						label = "跳过"
+					}
+					cb(hw.Name, pct, label)
 				}
+				st.RestAfterUnit(func(l, m string) { s.log(l, m) })
 			}
 		}
 		if len(zhsItems) > 0 {
@@ -407,5 +534,34 @@ func (s *Server) Wire() {
 		return s.runTask(t, action, payload, cb)
 	}); n > 0 {
 		s.log("info", fmt.Sprintf("服务重启，已恢复 %d 个未完成任务继续运行", n))
+	}
+}
+
+// sleepHomeworkPace 模拟真人读题/作答耗时（0.7~1.4 秒基础 + 每题 0.12~0.22 秒，单份上限约 7 秒）。
+// 可被任务取消信号随时打断；作业提交严格在主流程中逐份执行。
+func sleepHomeworkPace(stop func() bool, questions int) bool {
+	if questions < 1 {
+		questions = 1
+	}
+	perQ := time.Duration(120+rand.Intn(100)) * time.Millisecond
+	extra := time.Duration(questions) * perQ
+	if extra > 6*time.Second {
+		extra = 6 * time.Second
+	}
+	total := time.Duration(700+rand.Intn(700))*time.Millisecond + extra
+	deadline := time.Now().Add(total)
+	for {
+		if stop != nil && stop() {
+			return false
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return true
+		}
+		step := 200 * time.Millisecond
+		if rem < step {
+			step = rem
+		}
+		time.Sleep(step)
 	}
 }

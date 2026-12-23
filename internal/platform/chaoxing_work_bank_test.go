@@ -45,3 +45,24 @@ func TestPersistChapterWorkAnswersNormalizesAndStoresOnlyAI(t *testing.T) {
 		t.Fatalf("empty AI answer should not be stored, got=%q", got)
 	}
 }
+
+func TestPreparedCxWorkPreviewAndSkipped(t *testing.T) {
+	skip := &PreparedCxWork{name: "章节检测", status: "skipped", skipMsg: "无需作答"}
+	if !skip.Skipped() || skip.QuestionCount() != 0 || skip.PreviewPayload() != nil || skip.SkipMessage() != "无需作答" {
+		t.Fatalf("skipped prepared work mismatch")
+	}
+	prep := &PreparedCxWork{
+		name:       "章节检测",
+		status:     "ready",
+		questions:  []cxQuestion{{ID: "1", Code: "0", Title: "单选题"}},
+		normalized: []string{"A"},
+		src:        []string{"AI"},
+	}
+	if prep.Skipped() || prep.QuestionCount() != 1 {
+		t.Fatalf("ready prepared work count=%d", prep.QuestionCount())
+	}
+	pay := prep.PreviewPayload()
+	if pay["total"] != 1 || pay["done"] != 1 || pay["phase"] != "已答完，等待提交" {
+		t.Fatalf("preview=%v", pay)
+	}
+}

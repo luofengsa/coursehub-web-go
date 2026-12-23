@@ -70,6 +70,9 @@ func (s *Chaoxing) chapterJobs() int {
 	return s.jobs
 }
 
+// Jobs 对外暴露单账号任务点线程数，供作业多线程准备复用同一配置。
+func (s *Chaoxing) Jobs() int { return s.chapterJobs() }
+
 // 单账号跨课程任务共享的任务点并发信号量：同账号多门课同时刷时，
 // 总任务点并发仍不超过 chapterJobs，不会因多任务叠加成 N×线程数。
 var cxAccountJobSems sync.Map // stateDir -> chan struct{}

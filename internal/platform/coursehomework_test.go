@@ -3,7 +3,11 @@
 
 package platform
 
-import "testing"
+import (
+	"testing"
+
+	"coursehub/internal/core"
+)
 
 func TestNormalizeWorkAnswer(t *testing.T) {
 	cases := []struct{ code, in, want string }{
@@ -19,6 +23,27 @@ func TestNormalizeWorkAnswer(t *testing.T) {
 		if got := normalizeWorkAnswer(c.code, c.in); got != c.want {
 			t.Errorf("normalizeWorkAnswer(%q,%q)=%q want %q", c.code, c.in, got, c.want)
 		}
+	}
+}
+
+func TestPreparedCourseHomeworkPreviewAndSkipped(t *testing.T) {
+	skip := &PreparedCourseHomework{status: "skipped", skipMsg: "无题目"}
+	if !skip.Skipped() || skip.QuestionCount() != 0 || skip.PreviewPayload() != nil || skip.SkipMessage() != "无题目" {
+		t.Fatalf("skipped prepared homework mismatch")
+	}
+	prep := &PreparedCourseHomework{
+		hw:     core.HomeworkItem{Name: "测试课程作业"},
+		status: "ready",
+		qs:     []hwQ{{id: "1", code: "0", title: "单选题"}},
+		raw:    []string{"A"},
+		src:    []string{"AI"},
+	}
+	if prep.Skipped() || prep.QuestionCount() != 1 {
+		t.Fatalf("ready prepared mismatch count=%d", prep.QuestionCount())
+	}
+	pay := prep.PreviewPayload()
+	if pay["total"] != 1 || pay["done"] != 1 || pay["phase"] != "已答完，等待提交" {
+		t.Fatalf("preview=%v", pay)
 	}
 }
 
