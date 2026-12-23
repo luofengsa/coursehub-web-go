@@ -10,3 +10,5 @@
 - [cxOrz/chaoxing-signin](https://github.com/cxOrz/chaoxing-signin)
 - [myitmx/chaoxing_sign](https://github.com/myitmx/chaoxing_sign)
 - [tong174/xxt-signin-helper](https://github.com/tong174/xxt-signin-helper)（`docs/PROTOCOL.md`）
+- [aquamarine5/ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker)（二维码格式解析、`signDetail` 过期校验与多账号连续代签流程参考）
+- [lihe-he/xuexitong](https://github.com/lihe-he/xuexitong)（`docs/protocol.md` 二维码抢签与状态码笔记参考）

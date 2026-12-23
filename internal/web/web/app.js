@@ -854,7 +854,7 @@ let CAP_POLL={};    // 验证码 id → 轮询定时器（starting 状态下自�
 let _capSig='';     // 待处理验证码签名（全局轮询对比，变化时自动刷新验证码页）
 
 /* ---------- 学习通签到 ---------- */
-const SIGNIN={acc:'',items:[],warnings:[],busy:false,stream:null,scanTimer:null,loadedKey:''};
+const SIGNIN={acc:'',items:[],warnings:[],cache:[],busy:false,stream:null,scanTimer:null,loadedKey:''};
 
 function signinAccount(){
   const valid=ACCOUNTS.map(a=>a.slug);
@@ -904,6 +904,14 @@ async function pageSignin(){
         <div id="sigParseBox" style="margin-top:12px"></div>
         <div id="sigQrPreview" style="margin-top:12px"></div>
         <div id="sigResult" style="margin-top:12px"></div>
+        <div style="margin-top:16px;border-top:1px solid var(--stroke);padding-top:12px">
+          <div class="row spread wrap" style="gap:8px;align-items:center">
+            <b>本地扫码缓存</b>
+            <div class="row" style="gap:6px"><button class="btn sm" onclick="loadSigninCache()">↻ 刷新</button><button class="btn sm danger" onclick="clearSigninCache()">清空缓存</button></div>
+          </div>
+          <div class="small muted" style="margin-top:4px">上传图片 / 摄像头 / 粘贴解析出的 enc、动态 code 与原二维码内容自动保存在本机。切换上方学习通账号后，可直接用同一缓存模拟扫码签到（省去重复上传），enc 有效期由学习通平台校验。</div>
+          <div id="sigCache" style="margin-top:10px"><div class="small muted">正在读取本地缓存…</div></div>
+        </div>
       </div>
       <div class="card">
         <h3>进行中的签到活动</h3>
@@ -913,6 +921,7 @@ async function pageSignin(){
     </div>`;
   SIGNIN.loadedKey='';
   loadSigninActivities();
+  loadSigninCache();
 }
 
 function onSigninAccountChange(v){
@@ -975,9 +984,10 @@ function pickSigninActivity(id,courseId){
   const el=$('sigEnc'); if(el&&!el.value) el.focus();
 }
 
-function signinReqFromForm(){
+function signinReqFromForm(source){
   return {
     account:signinAccount(),
+    source:source||'paste',
     content:(($('sigQrInput')||{}).value||'').trim(),
     activeId:(($('sigActiveId')||{}).value||'').trim(),
     enc:(($('sigEnc')||{}).value||'').trim(),
@@ -1019,16 +1029,16 @@ function renderSignQR(box,text){
   }
 }
 
-async function previewSignQR(){
-  const req=signinReqFromForm();
-  if(!req.content&&!req.enc&&!req.activeId){ toast('请先粘贴二维码内容或填写 enc/activeId'); return; }
+async function previewSignQR(source='paste'){
+  const req=signinReqFromForm(source);
+  if(!req.content&&!req.enc&&!req.code&&!req.activeId){ toast('请先粘贴二维码内容或填写 enc/activeId/code'); return false; }
   const d=await post('/api/sign/qr/parse',req);
-  if(current!=='signin') return;
+  if(current!=='signin') return false;
   const pbox=$('sigParseBox'), qbox=$('sigQrPreview');
   if(!d||!d.ok){
     if(pbox) pbox.innerHTML=`<div class="tag err">解析失败</div> <span class="small muted">${esc((d&&(d.message||d.error))||'')}</span>`;
     if(qbox) qbox.innerHTML='';
-    return;
+    return false;
   }
   if($('sigActiveId')&&d.activeId) $('sigActiveId').value=d.activeId;
   if($('sigEnc')&&d.enc) $('sigEnc').value=d.enc;
@@ -1038,13 +1048,17 @@ async function previewSignQR(){
     <span class="small muted">来源：${esc(d.source||'')} · activeId：${esc(d.activeId||'自动匹配')} · enc：${esc(d.enc||'')}${d.code?' · code：'+esc(d.code):''}</span></div>
     <div class="small muted" style="margin-top:4px;word-break:break-all">规范内容：<code>${esc(d.canonical||'')}</code></div>`;
   renderSignQR(qbox,d.content||d.canonical||req.content);
+  loadSigninCache();
+  return true;
 }
 
-async function submitSigninQR(){
+async function submitSigninQR(override){
   if(SIGNIN.busy) return;
-  const req=signinReqFromForm();
-  if(!req.content&&!req.enc){
-    toast('请先扫描/粘贴二维码内容或填写 enc');
+  const req=(override&&override.cacheId)
+    ? {account:signinAccount(),cacheId:override.cacheId,source:'cache'}
+    : signinReqFromForm('submit');
+  if(!req.cacheId&&!req.content&&!req.enc&&!req.code){
+    toast('请先扫描/粘贴二维码内容或填写 enc/code');
     return;
   }
   const btn=$('sigSubmitBtn'); if(btn) btn.disabled=true;
@@ -1053,6 +1067,7 @@ async function submitSigninQR(){
   const d=await post('/api/sign/qr',req);
   SIGNIN.busy=false;
   if(btn) btn.disabled=false;
+  loadSigninCache();
   if(current!=='signin') return;
   const out=$('sigResult'); if(!out) return;
   const msg=(d&&(d.message||d.error))||'未知错误';
@@ -1110,8 +1125,13 @@ async function openSignCamera(){
         if(code){
           stopSignCamera();
           const inp=$('sigQrInput'); if(inp) inp.value=code;
-          toast('识别成功，正在模拟提交…');
-          submitSigninQR();
+          toast('识别成功，正在解析并保存本地缓存…');
+          previewSignQR('camera').then(ok=>{
+            if(ok){
+              toast('已保存本地缓存，正在模拟提交…');
+              submitSigninQR();
+            }
+          });
           return;
         }
       }
@@ -1128,25 +1148,61 @@ function stopSignCamera(){
   const box=$('sigCamBox'); if(box) box.style.display='none';
 }
 
-async function signImageCanvas(file){
-  const maxSide=1400;
+async function signImageSource(file){
   if(typeof createImageBitmap==='function'){
     const bmp=await createImageBitmap(file);
-    try{
-      const scale=Math.min(1,maxSide/Math.max(bmp.width,bmp.height));
-      const cv=document.createElement('canvas'); cv.width=Math.max(1,Math.round(bmp.width*scale)); cv.height=Math.max(1,Math.round(bmp.height*scale));
-      cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
-      return cv;
-    }finally{ if(bmp.close) try{ bmp.close(); }catch(e){} }
+    return {src:bmp,w:bmp.width,h:bmp.height,close:function(){ try{ bmp.close(); }catch(e){} }};
   }
   const url=URL.createObjectURL(file);
   try{
     const img=new Image(); img.src=url; await img.decode();
-    const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
-    const cv=document.createElement('canvas'); cv.width=Math.max(1,Math.round(img.naturalWidth*scale)); cv.height=Math.max(1,Math.round(img.naturalHeight*scale));
-    cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
-    return cv;
-  }finally{ URL.revokeObjectURL(url); }
+    return {src:img,w:img.naturalWidth,h:img.naturalHeight,close:function(){ URL.revokeObjectURL(url); }};
+  }catch(e){ URL.revokeObjectURL(url); throw e; }
+}
+
+// 任意尺寸/方向/截图的二维码：先试原生 BarcodeDetector，再用 jsQR 多尺度+四个方向+反色回退。
+function decodeSignQRWithJSQR(src,w,h){
+  if(!window.jsQR) return '';
+  const scales=[2000,1200,700];
+  const rotations=[0,90,180,270];
+  const seen=new Set();
+  for(const maxSide of scales){
+    const scale=Math.min(1,maxSide/Math.max(w,h));
+    const key=Math.round(w*scale)+'x'+Math.round(h*scale);
+    if(seen.has(key)) continue;
+    seen.add(key);
+    const dw=Math.max(1,Math.round(w*scale)), dh=Math.max(1,Math.round(h*scale));
+    for(const deg of rotations){
+      const swap=deg===90||deg===270;
+      const cv=document.createElement('canvas'); cv.width=swap?dh:dw; cv.height=swap?dw:dh;
+      const ctx=cv.getContext('2d',{willReadFrequently:true});
+      ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
+      if(deg){ ctx.translate(cv.width/2,cv.height/2); ctx.rotate(deg*Math.PI/180); ctx.drawImage(src,-dw/2,-dh/2,dw,dh); }
+      else ctx.drawImage(src,0,0,dw,dh);
+      try{
+        const img=ctx.getImageData(0,0,cv.width,cv.height);
+        const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'attemptBoth'});
+        if(r&&r.data) return String(r.data).trim();
+      }catch(e){}
+    }
+  }
+  return '';
+}
+
+async function decodeSignQRImage(file){
+  const source=await signImageSource(file);
+  try{
+    if(typeof window.BarcodeDetector==='function'){
+      try{
+        const detector=new window.BarcodeDetector({formats:['qr_code']});
+        const rows=await detector.detect(source.src);
+        if(rows&&rows[0]&&rows[0].rawValue) return String(rows[0].rawValue).trim();
+      }catch(e){}
+    }
+    return decodeSignQRWithJSQR(source.src,source.w,source.h);
+  }finally{
+    try{ source.close(); }catch(e){}
+  }
 }
 
 async function scanSignImage(ev){
@@ -1154,20 +1210,98 @@ async function scanSignImage(ev){
   if(!file) return;
   const pbox=$('sigParseBox'); if(pbox) pbox.innerHTML='<span class="small muted">正在识别图片中的二维码…</span>';
   try{
-    if(!window.jsQR) throw new Error('二维码解码库未加载');
-    const cv=await signImageCanvas(file);
-    const ctx=cv.getContext('2d',{willReadFrequently:true}); const img=ctx.getImageData(0,0,cv.width,cv.height);
-    const r=window.jsQR(img.data,img.width,img.height,{inversionAttempts:'attemptBoth'});
-    if(!r||!r.data) throw new Error('未识别到二维码，请换清晰图片或粘贴内容');
+    if(!window.jsQR&&typeof window.BarcodeDetector!=='function') throw new Error('二维码解码库未加载');
+    const text=await decodeSignQRImage(file);
+    if(!text) throw new Error('未识别到二维码，请换清晰图片或粘贴内容');
     if(input) input.value='';
     if(pbox) pbox.innerHTML='';
-    const ta=$('sigQrInput'); if(ta) ta.value=String(r.data).trim();
-    toast('识别成功，正在模拟提交…');
-    await submitSigninQR();
+    const ta=$('sigQrInput'); if(ta) ta.value=text;
+    toast('识别成功，正在解析并保存本地缓存…');
+    const ok=await previewSignQR('image');
+    if(ok){
+      toast('已保存本地缓存，正在模拟提交…');
+      await submitSigninQR();
+    }
   }catch(e){
     if(pbox) pbox.innerHTML=`<div class="tag err">图片识别失败</div> <span class="small muted">${esc(e.message||e)}</span>`;
     toast('二维码识别失败');
   }
+}
+
+function signinCacheAgo(ts){
+  const s=Math.max(0,Math.floor((Date.now()-Number(ts||0))/1000));
+  if(s<60) return s+' 秒前';
+  if(s<3600) return Math.floor(s/60)+' 分钟前';
+  if(s<86400) return Math.floor(s/3600)+' 小时前';
+  return Math.floor(s/86400)+' 天前';
+}
+
+async function loadSigninCache(){
+  const d=await api('/api/sign/qr/cache?limit=50');
+  if(current!=='signin') return;
+  SIGNIN.cache=(d&&d.ok&&Array.isArray(d.items))?d.items:[];
+  renderSigninCache();
+}
+
+function renderSigninCache(){
+  const box=$('sigCache'); if(!box) return;
+  const items=SIGNIN.cache||[];
+  if(!items.length){
+    box.innerHTML='<div class="small muted">暂无本地扫码缓存。上传二维码图片或摄像头扫码后会自动保存到本机，供其他账号复用。</div>';
+    return;
+  }
+  box.innerHTML=items.map(it=>{
+    const enc=it.enc||'';
+    const code=it.code||'';
+    const used=Number(it.useCount||0);
+    return `<div class="card" style="padding:12px;margin-bottom:8px;border-left:3px solid var(--hi)">
+      <div class="row spread wrap" style="gap:6px;align-items:center">
+        <b>活动 ${esc(it.activeId||'自动匹配')}</b>
+        <span class="tag">${esc(it.source||'local')} · ${esc(signinCacheAgo(it.updatedAt))}</span>
+      </div>
+      <div class="small muted" style="margin-top:5px;word-break:break-all">
+        ${it.courseId?'课程 '+esc(it.courseId)+' · ':''}${enc?'enc <code>'+esc(enc)+'</code>':'<span class="tag warn">无 enc</span>'}${code?' · code <code>'+esc(code)+'</code>':''}${used?' · 已复用 '+used+' 次':''}
+      </div>
+      <div class="row wrap" style="gap:6px;margin-top:8px">
+        <button class="btn sm primary" onclick="useCachedSignQR(${js(it.id)})">用此码给当前账号签到</button>
+        <button class="btn sm" onclick="fillCachedSignQR(${js(it.id)})">填入查看</button>
+        <button class="btn sm danger" onclick="deleteCachedSignQR(${js(it.id)})">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function signinCacheFind(id){ return (SIGNIN.cache||[]).find(x=>String(x.id)===String(id)); }
+
+function fillCachedSignQR(id){
+  const it=signinCacheFind(id); if(!it){ toast('缓存不存在，请刷新'); return; }
+  if($('sigQrInput')) $('sigQrInput').value=it.raw||it.canonical||'';
+  if($('sigActiveId')) $('sigActiveId').value=it.activeId||'';
+  if($('sigEnc')) $('sigEnc').value=it.enc||'';
+  if($('sigCode')) $('sigCode').value=it.code||'';
+  if($('sigCourseId')) $('sigCourseId').value=it.courseId||'';
+  const q=$('sigQrPreview'); if(q) q.innerHTML='';
+  const r=$('sigResult'); if(r) r.innerHTML='';
+  toast('已填入缓存 '+it.id+'，可切换账号后提交');
+}
+
+async function useCachedSignQR(id){
+  const it=signinCacheFind(id); if(!it){ toast('缓存不存在，请刷新'); return; }
+  toast('使用本地缓存为 '+signinAccount()+' 模拟扫码签到…');
+  await submitSigninQR({cacheId:id});
+}
+
+async function deleteCachedSignQR(id){
+  const d=await post('/api/sign/qr/cache/delete',{id});
+  if(d&&d.ok){ toast('已删除缓存'); loadSigninCache(); }
+  else toast('删除失败：'+((d&&d.message)||''));
+}
+
+async function clearSigninCache(){
+  if(!confirm('清空全部本地扫码缓存？其他账号将无法复用这些二维码内容。')) return;
+  const d=await post('/api/sign/qr/cache/clear',{});
+  if(d&&d.ok){ toast('已清空 '+(d.count||0)+' 条缓存'); loadSigninCache(); }
+  else toast('清空失败');
 }
 
 async function pageCaptchas(){

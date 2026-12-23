@@ -98,3 +98,86 @@ func TestSigninStaticAssetsServed(t *testing.T) {
 		}
 	}
 }
+
+func TestSigninQRCacheSharedAcrossAccounts(t *testing.T) {
+	srv := newTestServer(t)
+	var gotAcc string
+	var gotReq platform.CxSignRequest
+	srv.SigninQRFn = func(account string, req platform.CxSignRequest) (platform.CxSignResult, error) {
+		gotAcc, gotReq = account, req
+		return platform.CxSignResult{
+			OK: true, Signed: true, ActivityID: "269000001", CourseID: "course1",
+			CourseName: "测试课程", ActivityName: "扫码签到", TypeName: "二维码签到",
+			Name: "其他账号", Message: "success", SubmittedAt: 1700000002000,
+		}, nil
+	}
+	parseBody := `{"content":"SIGNIN:activeId=269000001&enc=IMGENC123-suffix&code=CODE7","source":"image"}`
+	w := httptest.NewRecorder()
+	srv.api(w, httptest.NewRequest("POST", "http://127.0.0.1:8090/api/sign/qr/parse", strings.NewReader(parseBody)))
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	cacheID, _ := parsed["cacheId"].(string)
+	if parsed["ok"] != true || cacheID != "269000001" || parsed["enc"] != "IMGENC123" || parsed["code"] != "CODE7" {
+		t.Fatalf("bad parse/cache response: %v", parsed)
+	}
+
+	// 本地持久化缓存列表
+	w = httptest.NewRecorder()
+	srv.api(w, httptest.NewRequest("GET", "http://127.0.0.1:8090/api/sign/qr/cache?limit=10", nil))
+	var listed struct {
+		OK    bool `json:"ok"`
+		Count int  `json:"count"`
+		Items []struct {
+			ID     string `json:"id"`
+			Raw    string `json:"raw"`
+			Enc    string `json:"enc"`
+			Code   string `json:"code"`
+			Source string `json:"source"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if !listed.OK || listed.Count != 1 || listed.Items[0].ID != cacheID || listed.Items[0].Source != "image" ||
+		listed.Items[0].Enc != "IMGENC123" || listed.Items[0].Code != "CODE7" || !strings.Contains(listed.Items[0].Raw, "SIGNIN:") {
+		t.Fatalf("bad cached list: %+v", listed)
+	}
+
+	// 另一账号只传 cacheId 即可复用同一扫码内容（无需再上传图片/重新扫码）。
+	submitBody := `{"account":"acc2","cacheId":"` + cacheID + `"}`
+	w = httptest.NewRecorder()
+	srv.api(w, httptest.NewRequest("POST", "http://127.0.0.1:8090/api/sign/qr", strings.NewReader(submitBody)))
+	var signed map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &signed); err != nil {
+		t.Fatal(err)
+	}
+	if gotAcc != "acc2" || gotReq.ActiveID != "269000001" || gotReq.Enc != "IMGENC123" || gotReq.Code != "CODE7" ||
+		!strings.Contains(gotReq.Raw, "SIGNIN:") {
+		t.Fatalf("cache not applied to other account: acc=%s req=%#v", gotAcc, gotReq)
+	}
+	if signed["ok"] != true || signed["signed"] != true || signed["cacheId"] != cacheID {
+		t.Fatalf("bad submit response: %v", signed)
+	}
+	if items := srv.signQRCache.List(10); len(items) != 1 || items[0].UseCount != 1 || items[0].CourseID != "course1" {
+		t.Fatalf("cache usage/course not updated: %+v", items)
+	}
+
+	// 动态码过期：返回 expired 并移除失效缓存。
+	srv.SigninQRFn = func(account string, req platform.CxSignRequest) (platform.CxSignResult, error) {
+		return platform.CxSignResult{Expired: true, ActivityID: "269000001", Message: "二维码已过期"}, nil
+	}
+	w = httptest.NewRecorder()
+	srv.api(w, httptest.NewRequest("POST", "http://127.0.0.1:8090/api/sign/qr", strings.NewReader(submitBody)))
+	var expired map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &expired); err != nil {
+		t.Fatal(err)
+	}
+	if expired["expired"] != true || expired["ok"] != false || expired["cacheId"] != "" {
+		t.Fatalf("bad expired response: %v", expired)
+	}
+	if items := srv.signQRCache.List(10); len(items) != 0 {
+		t.Fatalf("expired cache should be removed: %+v", items)
+	}
+}

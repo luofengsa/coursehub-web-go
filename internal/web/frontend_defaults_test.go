@@ -37,6 +37,10 @@ func TestFrontendCourseDefaults(t *testing.T) {
 		"scanSignImage(event)",
 		"window.jsQR",
 		"window.QR.encode",
+		"本地扫码缓存",
+		"useCachedSignQR",
+		"/api/sign/qr/cache",
+		"previewSignQR('image')",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("前端默认行为缺失 %q", want)
